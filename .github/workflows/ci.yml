@@ -42,7 +42,8 @@ jobs:
           else
             pip install -r requirements.txt
           fi
-          pip install pytest pytest-cov ruff pip-audit diff-cover
+          # httpx is required by Starlette/FastAPI TestClient used in tests/test_api.py
+          pip install pytest pytest-cov ruff pip-audit diff-cover httpx
 
       - name: Compile-check
         run: |
