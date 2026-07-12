@@ -1,0 +1,1663 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>PENETRATOR — Live Scan Dashboard</title>
+<meta name="description" content="Real-time vulnerability scanning dashboard for the PENETRATOR pentesting toolkit."/>
+<meta name="theme-color" content="#ff2d55"/>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#x1f6e1;</text></svg>"/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@300;400;500;600;700&family=Outfit:wght@200;300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
+<style>
+/* ═══════════════════════════════════════════════════════════
+   PENETRATOR Dashboard — Cyber-brutalist aesthetic
+   ═══════════════════════════════════════════════════════════ */
+
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+  --bg-void: #05060a;
+  --bg-surface: #0a0c14;
+  --bg-elevated: #10131e;
+  --bg-card: #0d1019;
+  --red-core: #ff2d55;
+  --red-glow: #ff2d5540;
+  --red-dim: #ff2d5520;
+  --cyan-core: #00e5ff;
+  --cyan-glow: #00e5ff35;
+  --cyan-dim: #00e5ff15;
+  --amber: #ffb300;
+  --green: #00e676;
+  --text-primary: #e8eaf0;
+  --text-secondary: #8890a4;
+  --text-muted: #8b93ad; /* WCAG AA: ~6.6:1 on --bg-void (was #4a5068, ~2.5:1) */
+  --border: #1a1e2e;
+  --border-hover: #2a2f44;
+  --mono: 'JetBrains Mono', 'Fira Code', monospace;
+  --display: 'Outfit', sans-serif;
+  --body: 'Space Grotesk', sans-serif;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --sidebar-w: 300px;
+  --topbar-h: 56px;
+}
+
+html { -webkit-font-smoothing: antialiased; }
+
+body {
+  font-family: var(--body);
+  background: var(--bg-void);
+  color: var(--text-primary);
+  overflow: hidden;
+  height: 100vh;
+  line-height: 1.6;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: var(--bg-void); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--red-core); }
+
+::selection { background: var(--red-core); color: #fff; }
+
+/* ─── TOP BAR ─── */
+.topbar {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  height: var(--topbar-h);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 1.5rem;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  gap: 1rem;
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-shrink: 0;
+}
+
+.topbar-logo {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--red-core);
+  letter-spacing: 0.12em;
+  text-decoration: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+
+.topbar-logo .dot {
+  width: 7px; height: 7px;
+  background: var(--red-core);
+  border-radius: 50%;
+  box-shadow: 0 0 10px var(--red-core);
+  animation: pulse-dot 2s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(0.8); }
+}
+
+.topbar-logo .dash-label {
+  font-size: 0.65rem;
+  font-weight: 400;
+  color: var(--text-muted);
+  letter-spacing: 0.08em;
+  margin-left: 0.3rem;
+}
+
+.topbar-home {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--text-muted);
+  text-decoration: none;
+  letter-spacing: 0.06em;
+  transition: color 0.3s;
+  white-space: nowrap;
+}
+.topbar-home:hover { color: var(--cyan-core); }
+
+.conn-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.conn-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--red-core);
+  box-shadow: 0 0 8px var(--red-core);
+  transition: all 0.4s;
+  flex-shrink: 0;
+}
+
+.conn-dot.connected {
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+}
+
+.topbar-center {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1;
+  justify-content: center;
+  min-width: 0;
+}
+
+.api-key-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.api-key-group label {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--text-muted);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.api-key-input {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  background: var(--bg-void);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  padding: 0.4rem 0.7rem;
+  width: 260px;
+  min-width: 100px;
+  outline: none;
+  transition: border-color 0.3s;
+}
+
+.api-key-input:focus { border-color: var(--cyan-core); }
+.api-key-input::placeholder { color: var(--text-muted); }
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-shrink: 0;
+}
+
+.sidebar-toggle {
+  display: none;
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  padding: 0.35rem 0.7rem;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+.sidebar-toggle:hover { border-color: var(--red-core); color: var(--red-core); }
+
+/* ─── LAYOUT ─── */
+.layout {
+  display: flex;
+  height: calc(100vh - var(--topbar-h));
+  margin-top: var(--topbar-h);
+}
+
+/* ─── SIDEBAR ─── */
+.sidebar {
+  width: var(--sidebar-w);
+  min-width: var(--sidebar-w);
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 0.4s var(--ease-out-expo), opacity 0.3s;
+}
+
+.sidebar-section {
+  padding: 1.2rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-label {
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sidebar-label::before {
+  content: '';
+  width: 14px; height: 1px;
+  background: var(--red-core);
+}
+
+.scan-select {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  background: var(--bg-void);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  padding: 0.55rem 0.7rem;
+  margin-bottom: 0.6rem;
+  outline: none;
+  cursor: pointer;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%234a5068'%3E%3Cpath d='M6 8L1 3h10z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.7rem center;
+}
+
+.scan-select:focus { border-color: var(--cyan-core); }
+
+.scan-select option {
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+
+.target-input {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  background: var(--bg-void);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  padding: 0.55rem 0.7rem;
+  margin-bottom: 0.8rem;
+  outline: none;
+  transition: border-color 0.3s;
+}
+
+.target-input:focus { border-color: var(--cyan-core); }
+.target-input::placeholder { color: var(--text-muted); }
+
+.launch-btn {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.7rem;
+  background: var(--red-core);
+  color: #fff;
+  border: none;
+  cursor: pointer;
+  transition: all 0.3s;
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+}
+
+.launch-btn:hover {
+  background: #ff4570;
+  box-shadow: 0 0 25px var(--red-glow);
+}
+
+.launch-btn:disabled {
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.launch-btn.scanning {
+  background: var(--amber);
+  color: var(--bg-void);
+  animation: scan-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes scan-pulse {
+  0%, 100% { box-shadow: 0 0 10px #ffb30030; }
+  50% { box-shadow: 0 0 25px #ffb30060; }
+}
+
+/* Connection / auth controls */
+.remember-key {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  margin-bottom: 0.6rem;
+  user-select: none;
+}
+
+.remember-key input {
+  accent-color: var(--red-core);
+  cursor: pointer;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.logout-btn {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 0.5rem;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.logout-btn:hover {
+  border-color: var(--red-core);
+  color: var(--red-core);
+}
+
+/* History */
+.history-section {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.65rem 1.2rem;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 0.2s;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+}
+
+.history-item:hover { background: var(--bg-elevated); }
+
+.history-empty {
+  padding: 2rem 1.2rem;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  line-height: 1.8;
+}
+
+/* ─── MAIN AREA ─── */
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
+/* ─── STATS BAR ─── */
+.stats-bar {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  padding: 0.6rem 1.5rem;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.stat-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+}
+
+.stat-item .stat-label {
+  color: var(--text-muted);
+  font-size: 0.6rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.stat-item .stat-val {
+  font-weight: 600;
+}
+
+.stat-val.cyan { color: var(--cyan-core); }
+.stat-val.amber { color: var(--amber); }
+.stat-val.green { color: var(--green); }
+.stat-val.red { color: var(--red-core); }
+
+/* ─── CONTENT PANELS ─── */
+.panels {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Live log feed */
+.log-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 1.2rem;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.log-title {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.log-title .live-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--red-core);
+  box-shadow: 0 0 6px var(--red-core);
+}
+
+.log-title .live-dot.active {
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+  animation: pulse-dot 1.5s ease-in-out infinite;
+}
+
+.log-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.log-btn {
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--bg-void);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  padding: 0.3rem 0.7rem;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.log-btn:hover {
+  border-color: var(--border-hover);
+  color: var(--text-secondary);
+}
+
+.log-feed {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.8rem 1.2rem;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.8;
+  background: var(--bg-void);
+}
+
+.log-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.log-line .tag-info { color: var(--cyan-core); }
+.log-line .tag-warn { color: var(--red-core); }
+.log-line .tag-ok   { color: var(--green); }
+.log-line .tag-dim  { color: var(--text-muted); }
+.log-line .tag-error { color: var(--red-core); font-weight: 600; }
+
+.log-line .log-time {
+  color: var(--text-muted);
+  font-size: 0.65rem;
+  margin-right: 0.5rem;
+}
+
+.log-welcome {
+  color: var(--text-muted);
+  padding: 2rem 0;
+  text-align: center;
+  font-size: 0.8rem;
+  line-height: 2;
+}
+
+/* Results panel */
+.results-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 50%;
+}
+
+.results-panel.hidden { display: none; }
+
+.results-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 1.2rem;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.results-title {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.results-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem 1.2rem;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  background: var(--bg-void);
+}
+
+/* JSON tree viewer */
+.json-tree {
+  line-height: 1.7;
+}
+
+.json-tree .jt-key { color: var(--cyan-core); }
+.json-tree .jt-str { color: var(--green); }
+.json-tree .jt-num { color: var(--amber); }
+.json-tree .jt-bool { color: var(--red-core); }
+.json-tree .jt-null { color: var(--text-muted); font-style: italic; }
+.json-tree .jt-bracket { color: var(--text-muted); }
+.json-tree .jt-toggle {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-muted);
+  display: inline-block;
+  width: 1.2em;
+  text-align: center;
+}
+.json-tree .jt-toggle:hover { color: var(--cyan-core); }
+.json-tree .jt-collapsed { display: none; }
+.json-tree .jt-ellipsis {
+  color: var(--text-muted);
+  font-style: italic;
+  cursor: pointer;
+}
+.json-tree .jt-ellipsis:hover { color: var(--cyan-core); }
+
+/* ─── DISCONNECTED OVERLAY ─── */
+.disconnected-msg {
+  padding: 3rem 2rem;
+  text-align: center;
+  max-width: 500px;
+  margin: 0 auto;
+}
+
+.disconnected-msg h3 {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.4rem;
+  margin-bottom: 0.8rem;
+  color: var(--text-primary);
+}
+
+.disconnected-msg p {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  margin-bottom: 1.5rem;
+  line-height: 1.7;
+}
+
+.disconnected-msg .cmd-block {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  padding: 0.8rem 1rem;
+  text-align: left;
+  color: var(--text-secondary);
+  line-height: 1.8;
+  margin-bottom: 1rem;
+}
+
+.retry-btn {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.6rem 1.4rem;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.retry-btn:hover {
+  border-color: var(--cyan-core);
+  color: var(--cyan-core);
+}
+
+/* ─── RESPONSIVE ─── */
+@media (max-width: 768px) {
+  .sidebar-toggle { display: block; }
+
+  .sidebar {
+    position: fixed;
+    top: var(--topbar-h);
+    left: 0;
+    bottom: 0;
+    z-index: 90;
+    transform: translateX(-100%);
+    opacity: 0;
+    box-shadow: 4px 0 30px rgba(0,0,0,0.5);
+  }
+
+  .sidebar.open {
+    transform: translateX(0);
+    opacity: 1;
+  }
+
+  .sidebar-overlay {
+    position: fixed;
+    inset: 0;
+    top: var(--topbar-h);
+    z-index: 89;
+    background: rgba(5, 6, 10, 0.7);
+    display: none;
+  }
+
+  .sidebar-overlay.open { display: block; }
+
+  .topbar-center { display: none; }
+
+  .api-key-mobile {
+    display: block !important;
+    padding: 0.8rem 1.2rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .api-key-mobile .api-key-input { width: 100%; }
+
+  .stats-bar { gap: 1rem; flex-wrap: wrap; padding: 0.5rem 1rem; }
+}
+
+@media (min-width: 769px) {
+  .api-key-mobile { display: none !important; }
+  .sidebar-overlay { display: none !important; }
+}
+
+/* ─── GRAIN OVERLAY ─── */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
+  background-size: 256px;
+  opacity: 0.5;
+}
+</style>
+</head>
+<body>
+
+<!-- Top Bar -->
+<header class="topbar">
+  <div class="topbar-left">
+    <a href="index.html" class="topbar-logo">
+      <span class="dot"></span>
+      PENETRATOR
+      <span class="dash-label">DASHBOARD</span>
+    </a>
+    <a href="index.html" class="topbar-home">&larr; Back to Home</a>
+    <div class="conn-status">
+      <span class="conn-dot" id="connDot"></span>
+      <span id="connLabel">Disconnected</span>
+    </div>
+  </div>
+
+  <div class="topbar-center">
+    <div class="api-key-group">
+      <label for="apiKeyInput">API Key</label>
+      <input type="password" class="api-key-input" id="apiKeyInput" placeholder="Enter API key..." autocomplete="off" spellcheck="false"/>
+    </div>
+  </div>
+
+  <div class="topbar-right">
+    <button class="sidebar-toggle" id="sidebarToggle">Menu</button>
+  </div>
+</header>
+
+<!-- Sidebar overlay for mobile -->
+<div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+<!-- Layout -->
+<div class="layout">
+
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar">
+
+    <!-- API key input for mobile -->
+    <div class="api-key-mobile">
+      <div class="sidebar-label">API Key</div>
+      <input type="password" class="api-key-input" id="apiKeyMobile" placeholder="Enter API key..." autocomplete="off" spellcheck="false"/>
+    </div>
+
+    <!-- Connection / auth settings -->
+    <div class="sidebar-section">
+      <div class="sidebar-label">API Server</div>
+      <input type="text" class="target-input" id="wsHostInput" placeholder="host:port (e.g. localhost:8000)" spellcheck="false" autocomplete="off" aria-label="WebSocket API host and port"/>
+      <label class="remember-key" for="rememberKey">
+        <input type="checkbox" id="rememberKey"/>
+        <span>Remember key on this device</span>
+      </label>
+      <button class="logout-btn" id="logoutBtn" type="button">Logout / Clear Key</button>
+    </div>
+
+    <!-- Scan launcher -->
+    <div class="sidebar-section">
+      <div class="sidebar-label">Launch Scan</div>
+      <select class="scan-select" id="scanType" aria-label="Scan type">
+        <option value="ports">Ports</option>
+        <option value="headers">Headers</option>
+        <option value="cors">CORS</option>
+        <option value="sqli">SQLi</option>
+        <option value="xss">XSS</option>
+        <option value="subdomains">Subdomains</option>
+        <option value="tech">Tech Fingerprint</option>
+        <option value="whois">WHOIS</option>
+        <option value="waf">WAF Detect</option>
+      </select>
+      <input type="text" class="target-input" id="targetInput" placeholder="Target (e.g. example.com)" spellcheck="false" aria-label="Scan target"/>
+      <button class="launch-btn" id="launchBtn">Launch Scan</button>
+    </div>
+
+    <!-- Scan history -->
+    <div class="sidebar-section" style="padding-bottom: 0;">
+      <div class="sidebar-label">Scan History</div>
+    </div>
+    <div class="history-section" id="historyList">
+      <div class="history-empty">No scans yet.<br/>Launch one to get started.</div>
+    </div>
+  </aside>
+
+  <!-- Main content -->
+  <div class="main">
+
+    <!-- Stats bar -->
+    <div class="stats-bar">
+      <div class="stat-item">
+        <span class="stat-label">Scans</span>
+        <span class="stat-val cyan" id="statScans">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">Findings</span>
+        <span class="stat-val amber" id="statFindings">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">Last Scan</span>
+        <span class="stat-val green" id="statLast">&mdash;</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">Status</span>
+        <span class="stat-val" id="statStatus" style="color: var(--text-muted);">Idle</span>
+      </div>
+    </div>
+
+    <!-- Panels -->
+    <div class="panels">
+
+      <!-- Live log feed -->
+      <div class="log-panel">
+        <div class="log-header">
+          <div class="log-title">
+            <span class="live-dot" id="liveDot"></span>
+            Live Log Feed
+          </div>
+          <div class="log-actions">
+            <button class="log-btn" id="clearLogBtn">Clear</button>
+            <button class="log-btn" id="autoScrollBtn">Auto-scroll: ON</button>
+          </div>
+        </div>
+        <div class="log-feed" id="logFeed">
+          <div class="log-welcome" id="logWelcome">
+            PENETRATOR Real-Time Dashboard<br/>
+            <span style="color: var(--text-muted);">Connect to the API server and launch a scan to begin.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Results panel -->
+      <div class="results-panel hidden" id="resultsPanel">
+        <div class="results-header">
+          <div class="results-title">Scan Results</div>
+          <div class="log-actions">
+            <button class="log-btn" id="copyResultsBtn">Copy JSON</button>
+            <button class="log-btn" id="closeResultsBtn">Close</button>
+          </div>
+        </div>
+        <div class="results-body" id="resultsBody"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════
+   PENETRATOR Dashboard — Application Logic
+   ═══════════════════════════════════════════════════════════ */
+
+(function () {
+  'use strict';
+
+  // ─── DOM refs ───
+  var connDot       = document.getElementById('connDot');
+  var connLabel     = document.getElementById('connLabel');
+  var apiKeyInput   = document.getElementById('apiKeyInput');
+  var apiKeyMobile  = document.getElementById('apiKeyMobile');
+  var wsHostInput   = document.getElementById('wsHostInput');
+  var rememberKey   = document.getElementById('rememberKey');
+  var logoutBtn     = document.getElementById('logoutBtn');
+  var scanType      = document.getElementById('scanType');
+  var targetInput   = document.getElementById('targetInput');
+  var launchBtn     = document.getElementById('launchBtn');
+  var logFeed       = document.getElementById('logFeed');
+  var logWelcome    = document.getElementById('logWelcome');
+  var liveDot       = document.getElementById('liveDot');
+  var clearLogBtn   = document.getElementById('clearLogBtn');
+  var autoScrollBtn = document.getElementById('autoScrollBtn');
+  var resultsPanel  = document.getElementById('resultsPanel');
+  var resultsBody   = document.getElementById('resultsBody');
+  var copyResultsBtn = document.getElementById('copyResultsBtn');
+  var closeResultsBtn = document.getElementById('closeResultsBtn');
+  var historyList   = document.getElementById('historyList');
+  var statScans     = document.getElementById('statScans');
+  var statFindings  = document.getElementById('statFindings');
+  var statLast      = document.getElementById('statLast');
+  var statStatus    = document.getElementById('statStatus');
+  var sidebarToggle = document.getElementById('sidebarToggle');
+  var sidebar       = document.getElementById('sidebar');
+  var sidebarOverlay = document.getElementById('sidebarOverlay');
+
+  // ─── State ───
+  var MAX_HISTORY = 20;
+  var MAX_LOG_LINES = 2000;
+
+  // Reconnect backoff (FIX 1): exponential 1s→2s→4s…→30s max, with jitter.
+  var BASE_RECONNECT_DELAY = 1000;
+  var MAX_RECONNECT_DELAY = 30000;
+  var MAX_RECONNECT_ATTEMPTS = 10;
+
+  var isConnected = false;
+  var isScanning = false;
+  var autoScroll = true;
+  var scanCount = 0;
+  var findingCount = 0;
+  var currentResults = null;
+  var reconnectTimer = null;
+  var reconnectAttempts = 0;
+  var probeWs = null;
+  var intentionalClose = false;
+  var gaveUp = false;
+
+  // ─── WebSocket URL derivation (FIX 3) ───
+  // Derive the default API host:port from the page origin. Served from a real
+  // (non-localhost) HTTPS/HTTP origin, use the same host so wss:// is used on
+  // HTTPS pages (avoids mixed-content block). From file:// or a localhost page
+  // fall back to the dev API on localhost:8000.
+  function deriveDefaultWsHost() {
+    var loc = window.location;
+    var host = loc.host;
+    var isLocalPage = loc.protocol === 'file:' || !host ||
+      /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(host);
+    if (isLocalPage) return 'localhost:8000';
+    return host;
+  }
+
+  function wsProtocol() {
+    return window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  }
+
+  // Build the full WebSocket URL from the (possibly overridden) host field.
+  function buildWsUrl() {
+    var v = (wsHostInput && wsHostInput.value ? wsHostInput.value : '').trim();
+    if (!v) v = deriveDefaultWsHost();
+    // Allow a full ws:// or wss:// URL as the override.
+    if (/^wss?:\/\//i.test(v)) {
+      var full = v.replace(/\/+$/, '');
+      return /\/ws\//i.test(full) ? full : full + '/ws/scan';
+    }
+    // Bare host[:port] — pick protocol from the current page.
+    return wsProtocol() + '//' + v.replace(/^\/+|\/+$/g, '') + '/ws/scan';
+  }
+
+  // ─── Utility: escape HTML ───
+  function escapeHtml(s) {
+    var d = document.createElement('div');
+    d.appendChild(document.createTextNode(s));
+    return d.textContent;
+  }
+
+  // ─── Utility: create element with text ───
+  function createEl(tag, className, textContent) {
+    var el = document.createElement(tag);
+    if (className) el.className = className;
+    if (textContent !== undefined) el.textContent = textContent;
+    return el;
+  }
+
+  // ─── API key sync (FIX 4: sessionStorage by default, opt-in localStorage) ───
+  var KEY_STORAGE = 'pen_api_key';
+  var REMEMBER_FLAG = 'pen_remember_key';
+
+  function getApiKey() {
+    return apiKeyInput.value || apiKeyMobile.value || '';
+  }
+
+  // Persist the key to sessionStorage (cleared on tab close) unless the user
+  // has ticked "Remember key", in which case it goes to localStorage instead.
+  function persistApiKey(value) {
+    if (rememberKey.checked) {
+      localStorage.setItem(KEY_STORAGE, value);
+      sessionStorage.removeItem(KEY_STORAGE);
+    } else {
+      sessionStorage.setItem(KEY_STORAGE, value);
+      localStorage.removeItem(KEY_STORAGE);
+    }
+  }
+
+  function syncApiKey(value) {
+    apiKeyInput.value = value;
+    apiKeyMobile.value = value;
+  }
+
+  apiKeyInput.addEventListener('input', function () {
+    apiKeyMobile.value = this.value;
+    persistApiKey(this.value);
+  });
+
+  apiKeyMobile.addEventListener('input', function () {
+    apiKeyInput.value = this.value;
+    persistApiKey(this.value);
+  });
+
+  rememberKey.addEventListener('change', function () {
+    localStorage.setItem(REMEMBER_FLAG, this.checked ? '1' : '0');
+    // Move the current key to whichever store now applies.
+    persistApiKey(getApiKey());
+  });
+
+  logoutBtn.addEventListener('click', function () {
+    localStorage.removeItem(KEY_STORAGE);
+    sessionStorage.removeItem(KEY_STORAGE);
+    syncApiKey('');
+    appendLog('API key cleared from this device.', 'info');
+    apiKeyInput.focus();
+  });
+
+  // Load saved key according to the remember flag.
+  var remembered = localStorage.getItem(REMEMBER_FLAG) === '1';
+  rememberKey.checked = remembered;
+  var savedKey;
+  if (remembered) {
+    savedKey = localStorage.getItem(KEY_STORAGE) || '';
+  } else {
+    // Not remembered: honour a key already in this session, and migrate any
+    // legacy localStorage key into the session only (never leave it persisted).
+    savedKey = sessionStorage.getItem(KEY_STORAGE) || localStorage.getItem(KEY_STORAGE) || '';
+    localStorage.removeItem(KEY_STORAGE);
+    if (savedKey) sessionStorage.setItem(KEY_STORAGE, savedKey);
+  }
+  syncApiKey(savedKey);
+
+  // ─── Sidebar toggle (mobile) ───
+  sidebarToggle.addEventListener('click', function () {
+    sidebar.classList.toggle('open');
+    sidebarOverlay.classList.toggle('open');
+  });
+
+  sidebarOverlay.addEventListener('click', function () {
+    sidebar.classList.remove('open');
+    sidebarOverlay.classList.remove('open');
+  });
+
+  // ─── Connection management ───
+  function setConnectionUI(connected) {
+    isConnected = connected;
+    connDot.classList.toggle('connected', connected);
+    connLabel.textContent = connected ? 'Connected' : 'Disconnected';
+  }
+
+  // Reset backoff after a confirmed-reachable server (FIX 1).
+  function resetBackoff() {
+    reconnectAttempts = 0;
+    gaveUp = false;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function testConnection() {
+    // A running scan owns the socket; don't probe over it.
+    if (isScanning) return;
+
+    var url = buildWsUrl();
+    appendLog('Connecting to ' + url + '...', 'info');
+    statStatus.textContent = 'Connecting...';
+    statStatus.style.color = 'var(--amber)';
+
+    var ws;
+    intentionalClose = false;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      onProbeFailed();
+      return;
+    }
+    probeWs = ws;
+
+    ws.onopen = function () {
+      setConnectionUI(true);
+      appendLog('WebSocket connected.', 'ok');
+      statStatus.textContent = 'Idle';
+      statStatus.style.color = 'var(--text-muted)';
+      resetBackoff();
+      // Deliberately close the probe — reachability is confirmed. The
+      // matching onclose must NOT flip the UI back to Disconnected or
+      // reschedule (FIX 1: no oscillation, no 3s log spam).
+      intentionalClose = true;
+      try { ws.close(); } catch (e) {}
+    };
+
+    ws.onclose = function () {
+      if (probeWs === ws) probeWs = null;
+      if (intentionalClose) {
+        intentionalClose = false;
+        return; // stay Connected; do not reschedule
+      }
+      onProbeFailed();
+    };
+
+    ws.onerror = function () {
+      // onerror is always followed by onclose; treat as a real failure.
+      if (probeWs === ws) intentionalClose = false;
+    };
+  }
+
+  function onProbeFailed() {
+    setConnectionUI(false);
+    if (!isScanning) {
+      statStatus.textContent = 'Disconnected';
+      statStatus.style.color = 'var(--red-core)';
+    }
+    scheduleReconnect();
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer || isScanning) return;
+
+    // Safety cap: stop looping forever and surface a clear message (FIX 1).
+    if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      if (!gaveUp) {
+        gaveUp = true;
+        statStatus.textContent = 'Unreachable';
+        statStatus.style.color = 'var(--red-core)';
+        appendLog('Server unreachable after ' + MAX_RECONNECT_ATTEMPTS +
+          ' attempts — auto-retry stopped. Check the API server / host and click "Retry Now".', 'error');
+        showDisconnectedMessage();
+      }
+      return;
+    }
+
+    // Exponential backoff 1s→2s→4s…capped at 30s, plus jitter.
+    var exp = Math.min(MAX_RECONNECT_DELAY, BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempts));
+    var jitter = Math.random() * Math.min(1000, exp);
+    var delay = exp + jitter;
+    reconnectAttempts++;
+
+    reconnectTimer = setTimeout(function () {
+      reconnectTimer = null;
+      if (!isConnected && !isScanning) {
+        testConnection();
+      }
+    }, delay);
+  }
+
+  // ─── Logging ───
+  function formatTime() {
+    var d = new Date();
+    return String(d.getHours()).padStart(2, '0') + ':' +
+           String(d.getMinutes()).padStart(2, '0') + ':' +
+           String(d.getSeconds()).padStart(2, '0');
+  }
+
+  function tagToClass(tag) {
+    switch (tag) {
+      case 'info': return 'tag-info';
+      case 'warning': case 'warn': case 'alert': return 'tag-warn';
+      case 'success': case 'ok': return 'tag-ok';
+      case 'error': return 'tag-error';
+      default: return 'tag-dim';
+    }
+  }
+
+  function tagToPrefix(tag) {
+    switch (tag) {
+      case 'info': return '[*]';
+      case 'warning': case 'warn': case 'alert': return '[!]';
+      case 'success': case 'ok': return '[+]';
+      case 'error': return '[!]';
+      default: return '[-]';
+    }
+  }
+
+  function appendLog(msg, tag) {
+    tag = tag || 'info';
+
+    // Remove welcome / disconnected messages
+    if (logWelcome && logWelcome.parentNode) {
+      logWelcome.parentNode.removeChild(logWelcome);
+      logWelcome = null;
+    }
+    var disc = logFeed.querySelector('.disconnected-msg');
+    if (disc) disc.parentNode.removeChild(disc);
+
+    var line = createEl('div', 'log-line');
+
+    var timeSpan = createEl('span', 'log-time', formatTime());
+    line.appendChild(timeSpan);
+    line.appendChild(document.createTextNode(' '));
+
+    var tagSpan = createEl('span', tagToClass(tag), tagToPrefix(tag));
+    line.appendChild(tagSpan);
+    line.appendChild(document.createTextNode(' '));
+
+    line.appendChild(document.createTextNode(msg));
+
+    logFeed.appendChild(line);
+
+    // Trim excess lines
+    while (logFeed.children.length > MAX_LOG_LINES) {
+      logFeed.removeChild(logFeed.firstChild);
+    }
+
+    if (autoScroll) {
+      logFeed.scrollTop = logFeed.scrollHeight;
+    }
+  }
+
+  function showDisconnectedMessage() {
+    if (logWelcome && logWelcome.parentNode) {
+      logWelcome.parentNode.removeChild(logWelcome);
+      logWelcome = null;
+    }
+    if (logFeed.querySelector('.disconnected-msg')) return;
+
+    var container = createEl('div', 'disconnected-msg');
+
+    var h3 = createEl('h3', null, 'API Server Not Reachable');
+    container.appendChild(h3);
+
+    var p1 = createEl('p', null, 'The dashboard could not connect to the PENETRATOR API. Make sure the server is running:');
+    container.appendChild(p1);
+
+    var codeBlock = createEl('div', 'cmd-block');
+    var line1 = createEl('span', null, '$ uvicorn penetrator_api:app --reload');
+    codeBlock.appendChild(line1);
+    codeBlock.appendChild(document.createElement('br'));
+    var line2 = createEl('span', null, '$ # or');
+    line2.style.color = 'var(--text-muted)';
+    codeBlock.appendChild(line2);
+    codeBlock.appendChild(document.createElement('br'));
+    var line3 = createEl('span', null, '$ python penetrator_api.py');
+    codeBlock.appendChild(line3);
+    container.appendChild(codeBlock);
+
+    var p2 = createEl('p', null, 'Auto-retry uses exponential backoff (up to 30s) and stops after ' +
+      MAX_RECONNECT_ATTEMPTS + ' attempts. Set a different host above if the API runs elsewhere.');
+    p2.style.fontSize = '0.8rem';
+    p2.style.color = 'var(--text-muted)';
+    container.appendChild(p2);
+
+    var retryBtn = createEl('button', 'retry-btn', 'Retry Now');
+    retryBtn.addEventListener('click', function () {
+      if (container.parentNode) container.parentNode.removeChild(container);
+      resetBackoff();
+      testConnection();
+    });
+    container.appendChild(retryBtn);
+
+    logFeed.appendChild(container);
+  }
+
+  clearLogBtn.addEventListener('click', function () {
+    while (logFeed.firstChild) logFeed.removeChild(logFeed.firstChild);
+  });
+
+  autoScrollBtn.addEventListener('click', function () {
+    autoScroll = !autoScroll;
+    autoScrollBtn.textContent = 'Auto-scroll: ' + (autoScroll ? 'ON' : 'OFF');
+  });
+
+  // ─── Launch scan ───
+  launchBtn.addEventListener('click', function () {
+    if (isScanning) return;
+
+    var key = getApiKey();
+    if (!key) {
+      appendLog('API key is required. Enter it in the top bar.', 'warn');
+      apiKeyInput.focus();
+      return;
+    }
+
+    var target = targetInput.value.trim();
+    if (!target) {
+      appendLog('Target is required.', 'warn');
+      targetInput.focus();
+      return;
+    }
+
+    var scan = scanType.value;
+    startScan(scan, target, key);
+  });
+
+  // Enter key in target field
+  targetInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') launchBtn.click();
+  });
+
+  function startScan(scan, target, apiKey) {
+    isScanning = true;
+    launchBtn.disabled = true;
+    launchBtn.classList.add('scanning');
+    launchBtn.textContent = 'Scanning...';
+    liveDot.classList.add('active');
+    statStatus.textContent = 'Scanning';
+    statStatus.style.color = 'var(--amber)';
+    currentResults = null;
+    resultsPanel.classList.add('hidden');
+
+    appendLog('Launching ' + scan.toUpperCase() + ' scan on ' + target, 'info');
+
+    var scanWs;
+    try {
+      scanWs = new WebSocket(buildWsUrl());
+    } catch (e) {
+      appendLog('Failed to open WebSocket: ' + e.message, 'error');
+      resetScanUI();
+      return;
+    }
+
+    scanWs.onopen = function () {
+      setConnectionUI(true);
+      // A real scan connection succeeded — clear any reconnect backoff (FIX 1).
+      resetBackoff();
+      var payload = {
+        api_key: apiKey,
+        scan: scan,
+        params: { target: target }
+      };
+      scanWs.send(JSON.stringify(payload));
+      appendLog('Request sent. Waiting for results...', 'info');
+    };
+
+    scanWs.onmessage = function (e) {
+      var data;
+      try {
+        data = JSON.parse(e.data);
+      } catch (err) {
+        appendLog(e.data, 'dim');
+        return;
+      }
+
+      if (data.type === 'log') {
+        appendLog(data.msg, data.tag || 'info');
+      } else if (data.type === 'result') {
+        appendLog('Scan complete.', 'ok');
+        currentResults = data.data;
+        findingCount += countFindings(data.data);
+        statFindings.textContent = String(findingCount);
+        showResults(data.data);
+        finishScan(scan, target, data.data);
+      } else if (data.type === 'error') {
+        appendLog('Error: ' + data.detail, 'error');
+        finishScan(scan, target, null);
+      }
+    };
+
+    scanWs.onclose = function () {
+      if (isScanning) {
+        resetScanUI();
+      }
+    };
+
+    scanWs.onerror = function () {
+      appendLog('WebSocket error during scan.', 'error');
+      resetScanUI();
+    };
+  }
+
+  function finishScan(scan, target, data) {
+    scanCount++;
+    statScans.textContent = String(scanCount);
+    statLast.textContent = formatTime();
+    addHistory(scan, target, data);
+    resetScanUI();
+  }
+
+  function resetScanUI() {
+    isScanning = false;
+    launchBtn.disabled = false;
+    launchBtn.classList.remove('scanning');
+    launchBtn.textContent = 'Launch Scan';
+    liveDot.classList.remove('active');
+    statStatus.textContent = 'Idle';
+    statStatus.style.color = 'var(--text-muted)';
+  }
+
+  function countFindings(data) {
+    if (!data) return 0;
+    if (Array.isArray(data)) return data.length;
+    if (typeof data === 'object') {
+      var count = 0;
+      var keys = Object.keys(data);
+      for (var i = 0; i < keys.length; i++) {
+        if (Array.isArray(data[keys[i]])) count += data[keys[i]].length;
+        else count++;
+      }
+      return count;
+    }
+    return data ? 1 : 0;
+  }
+
+  // ─── Results viewer (JSON tree) ───
+  function showResults(data) {
+    resultsPanel.classList.remove('hidden');
+    while (resultsBody.firstChild) resultsBody.removeChild(resultsBody.firstChild);
+    var tree = createEl('div', 'json-tree');
+    renderJsonDOM(tree, data, 0);
+    resultsBody.appendChild(tree);
+  }
+
+  function renderJsonDOM(parent, val, depth) {
+    if (val === null || val === undefined) {
+      parent.appendChild(createEl('span', 'jt-null', 'null'));
+      return;
+    }
+
+    if (typeof val === 'string') {
+      parent.appendChild(createEl('span', 'jt-str', '"' + val + '"'));
+      return;
+    }
+
+    if (typeof val === 'number') {
+      parent.appendChild(createEl('span', 'jt-num', String(val)));
+      return;
+    }
+
+    if (typeof val === 'boolean') {
+      parent.appendChild(createEl('span', 'jt-bool', String(val)));
+      return;
+    }
+
+    var isArray = Array.isArray(val);
+    var keys = isArray ? null : Object.keys(val);
+    var length = isArray ? val.length : keys.length;
+
+    if (length === 0) {
+      parent.appendChild(createEl('span', 'jt-bracket', isArray ? '[]' : '{}'));
+      return;
+    }
+
+    var id = 'jt_' + Math.random().toString(36).substr(2, 9);
+
+    // Toggle arrow
+    var toggle = createEl('span', 'jt-toggle', '▼');
+    toggle.setAttribute('data-target', id);
+    parent.appendChild(toggle);
+
+    // Opening bracket
+    parent.appendChild(createEl('span', 'jt-bracket', isArray ? '[' : '{'));
+
+    // Ellipsis (hidden by default)
+    var ellipsis = createEl('span', 'jt-ellipsis',
+      '...' + length + (isArray ? ' items' : ' keys'));
+    ellipsis.setAttribute('data-target', id);
+    ellipsis.style.display = 'none';
+    parent.appendChild(ellipsis);
+
+    // Content container
+    var container = createEl('div');
+    container.id = id;
+    container.style.paddingLeft = '1.2em';
+
+    for (var i = 0; i < length; i++) {
+      var row = createEl('div');
+
+      if (!isArray) {
+        row.appendChild(createEl('span', 'jt-key', '"' + keys[i] + '"'));
+        row.appendChild(document.createTextNode(': '));
+        renderJsonDOM(row, val[keys[i]], depth + 1);
+      } else {
+        renderJsonDOM(row, val[i], depth + 1);
+      }
+
+      if (i < length - 1) {
+        row.appendChild(document.createTextNode(','));
+      }
+      container.appendChild(row);
+    }
+
+    parent.appendChild(container);
+
+    // Closing bracket
+    parent.appendChild(createEl('span', 'jt-bracket', isArray ? ']' : '}'));
+  }
+
+  // Toggle collapse in JSON tree (event delegation)
+  resultsBody.addEventListener('click', function (e) {
+    var target = e.target;
+    if (!target.classList.contains('jt-toggle') && !target.classList.contains('jt-ellipsis')) return;
+
+    var tid = target.getAttribute('data-target');
+    var el = document.getElementById(tid);
+    if (!el) return;
+
+    var isCollapsed = el.classList.contains('jt-collapsed');
+    var parentEl = el.parentNode;
+    var toggleEl = parentEl.querySelector('.jt-toggle[data-target="' + tid + '"]');
+    var ellipsisEl = parentEl.querySelector('.jt-ellipsis[data-target="' + tid + '"]');
+
+    if (isCollapsed) {
+      el.classList.remove('jt-collapsed');
+      if (toggleEl) toggleEl.textContent = '▼';
+      if (ellipsisEl) ellipsisEl.style.display = 'none';
+    } else {
+      el.classList.add('jt-collapsed');
+      if (toggleEl) toggleEl.textContent = '▶';
+      if (ellipsisEl) ellipsisEl.style.display = 'inline';
+    }
+  });
+
+  copyResultsBtn.addEventListener('click', function () {
+    if (!currentResults) return;
+    var text = JSON.stringify(currentResults, null, 2);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        copyResultsBtn.textContent = 'Copied!';
+        setTimeout(function () { copyResultsBtn.textContent = 'Copy JSON'; }, 2000);
+      });
+    } else {
+      // Fallback using textarea
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      copyResultsBtn.textContent = 'Copied!';
+      setTimeout(function () { copyResultsBtn.textContent = 'Copy JSON'; }, 2000);
+    }
+  });
+
+  closeResultsBtn.addEventListener('click', function () {
+    resultsPanel.classList.add('hidden');
+  });
+
+  // ─── Scan history ───
+  function loadHistory() {
+    try {
+      return JSON.parse(localStorage.getItem('pen_scan_history') || '[]');
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveHistory(history) {
+    localStorage.setItem('pen_scan_history', JSON.stringify(history.slice(0, MAX_HISTORY)));
+  }
+
+  function addHistory(scan, target, data) {
+    var history = loadHistory();
+    // FIX 4: store only lightweight metadata, never the full result body.
+    history.unshift({
+      scan: scan,
+      target: target,
+      time: new Date().toISOString(),
+      findings: countFindings(data)
+    });
+    if (history.length > MAX_HISTORY) history = history.slice(0, MAX_HISTORY);
+    saveHistory(history);
+    renderHistory();
+  }
+
+  function renderHistory() {
+    var history = loadHistory();
+    while (historyList.firstChild) historyList.removeChild(historyList.firstChild);
+
+    if (history.length === 0) {
+      var empty = createEl('div', 'history-empty', 'No scans yet.\nLaunch one to get started.');
+      historyList.appendChild(empty);
+      return;
+    }
+
+    for (var i = 0; i < history.length; i++) {
+      (function (entry) {
+        var item = createEl('div', 'history-item');
+
+        var d = new Date(entry.time);
+        var timeStr = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+
+        var scanSpan = createEl('span', 'h-scan', entry.scan);
+        item.appendChild(scanSpan);
+
+        var targetSpan = createEl('span', 'h-target', entry.target);
+        item.appendChild(targetSpan);
+
+        var timeSpan = createEl('span', 'h-time', timeStr);
+        item.appendChild(timeSpan);
+
+        item.addEventListener('click', function () {
+          // History holds metadata only — re-populate the launcher so the
+          // user can re-run; results reload live on re-run (FIX 4).
+          targetInput.value = entry.target;
+          scanType.value = entry.scan;
+          var found = (typeof entry.findings === 'number') ? entry.findings + ' finding(s), ' : '';
+          appendLog('Loaded ' + entry.scan.toUpperCase() + ' on ' + entry.target +
+            ' from history (' + found + 'click "Launch Scan" to re-run).', 'info');
+          sidebar.classList.remove('open');
+          sidebarOverlay.classList.remove('open');
+        });
+
+        historyList.appendChild(item);
+      })(history[i]);
+    }
+  }
+
+  // ─── WS host override (FIX 3) ───
+  // Default the field to the derived host, or a persisted override.
+  var savedWsHost = localStorage.getItem('pen_ws_host');
+  wsHostInput.value = (savedWsHost !== null && savedWsHost !== '') ? savedWsHost : deriveDefaultWsHost();
+
+  wsHostInput.addEventListener('input', function () {
+    localStorage.setItem('pen_ws_host', this.value.trim());
+  });
+
+  // Changing the host is a deliberate action — clear backoff and re-probe.
+  wsHostInput.addEventListener('change', function () {
+    resetBackoff();
+    if (!isScanning) testConnection();
+  });
+
+  // ─── Init ───
+  renderHistory();
+
+  // Delay initial connection test slightly for page load
+  setTimeout(function () {
+    testConnection();
+
+    // Show disconnected helper after a short delay if not connected
+    setTimeout(function () {
+      if (!isConnected && logFeed.children.length < 4) {
+        showDisconnectedMessage();
+      }
+    }, 2500);
+  }, 500);
+
+})();
+</script>
+</body>
+</html>

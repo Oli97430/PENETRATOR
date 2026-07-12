@@ -51,6 +51,16 @@ __all__ = [
     "REVERSE_SHELL_TEMPLATES", "BIND_SHELL_TEMPLATES",
     "MAGIC_SIGNATURES", "USERNAME_SITES", "LEET_MAP",
     "EMAIL_REGEX", "DELIMITER",
+    # cache
+    "cache_get", "cache_set", "cache_clear",
+    "_result_cache", "_cache_lock",
+    # authenticated-scan context
+    "set_auth_context", "clear_auth_context", "auth_headers", "auth_cookies",
+    "auth_status", "merge_auth",
+    # shared pooled HTTP session
+    "get_session", "reset_session",
+    # shared WAF/CORS analysis helpers (used by sync + async scanners)
+    "WAF_SIGNATURES", "_analyze_cors", "_match_waf",
 ]
 
 # Module-level cancellation hook (set by TaskRunner before each run).
@@ -345,5 +355,237 @@ LEET_MAP = {
 
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})$")
 DELIMITER = "<<<PEN_END>>>"
+
+
+# ---------------------------------------------------------------------------
+# Results cache — memoize recent scan results to avoid redundant HTTP calls
+# ---------------------------------------------------------------------------
+_CACHE_TTL: float = float(_os.environ.get("PENETRATOR_CACHE_TTL", "300"))
+_cache_lock = _threading.Lock()
+_result_cache: dict[str, tuple[float, object]] = {}
+_CACHE_MAX = 200
+
+
+def cache_get(key: str):
+    """Return cached result if still fresh, else None."""
+    with _cache_lock:
+        entry = _result_cache.get(key)
+        if entry and (time.time() - entry[0]) < _CACHE_TTL:
+            return entry[1]
+        if entry:
+            del _result_cache[key]
+    return None
+
+
+def cache_set(key: str, value) -> None:
+    """Store a scan result in cache."""
+    with _cache_lock:
+        if len(_result_cache) >= _CACHE_MAX:
+            oldest = min(_result_cache, key=lambda k: _result_cache[k][0])
+            del _result_cache[oldest]
+        _result_cache[key] = (time.time(), value)
+
+
+def cache_clear() -> int:
+    """Flush all cached results. Returns count of evicted entries."""
+    with _cache_lock:
+        n = len(_result_cache)
+        _result_cache.clear()
+        return n
+
+
+# ---------------------------------------------------------------------------
+# Authenticated-scan context — lets web scanners reach login-gated surfaces
+# ---------------------------------------------------------------------------
+# Most real applications hide their attack surface behind a login. Scanners
+# build requests with only a random UA, so anything authenticated is invisible.
+# This module-level context (cookies + headers/bearer) is merged into outgoing
+# requests by merge_auth()/auth_cookies() so a single set_auth_context() call
+# unlocks the existing checks against authenticated targets.
+_auth_lock = _threading.Lock()
+_auth_context: dict[str, dict] = {"headers": {}, "cookies": {}}
+
+
+def set_auth_context(*, headers: dict | None = None,
+                     cookies: dict | None = None,
+                     bearer: str | None = None) -> None:
+    """Install auth material merged into every subsequent scan request.
+
+    *headers*  — arbitrary request headers (e.g. a custom API key header).
+    *cookies*  — session cookies (name→value) captured from a logged-in browser.
+    *bearer*   — shorthand that sets ``Authorization: Bearer <token>``.
+    Any argument left None leaves that part of the context unchanged.
+    """
+    with _auth_lock:
+        if headers is not None:
+            _auth_context["headers"] = dict(headers)
+        if cookies is not None:
+            _auth_context["cookies"] = dict(cookies)
+        if bearer is not None:
+            _auth_context["headers"] = {**_auth_context["headers"],
+                                        "Authorization": f"Bearer {bearer}"}
+
+
+def clear_auth_context() -> None:
+    """Drop all configured auth material (return to anonymous scanning)."""
+    with _auth_lock:
+        _auth_context["headers"] = {}
+        _auth_context["cookies"] = {}
+
+
+def auth_headers() -> dict:
+    """Return a copy of the configured auth headers (empty if none)."""
+    with _auth_lock:
+        return dict(_auth_context["headers"])
+
+
+def auth_cookies() -> dict:
+    """Return a copy of the configured auth cookies (empty if none)."""
+    with _auth_lock:
+        return dict(_auth_context["cookies"])
+
+
+def auth_status() -> dict:
+    """Summarize the auth context without leaking secret values."""
+    with _auth_lock:
+        return {
+            "authenticated": bool(_auth_context["headers"] or _auth_context["cookies"]),
+            "header_names": sorted(_auth_context["headers"]),
+            "cookie_names": sorted(_auth_context["cookies"]),
+        }
+
+
+def merge_auth(headers: dict | None = None) -> dict:
+    """Build a request-headers dict: a random UA + caller headers + auth headers.
+
+    Auth headers take precedence so an explicit ``Authorization``/API-key header
+    always wins. Use together with ``cookies=auth_cookies() or None``.
+    """
+    out: dict = {"User-Agent": random_ua()}
+    if headers:
+        out.update(headers)
+    out.update(auth_headers())
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Shared connection-pooled HTTP session (keep-alive + retry) for sync scanners
+# ---------------------------------------------------------------------------
+# Bare requests.get()/post() open a fresh TCP+TLS connection every call; serial
+# loops that fetch many same-host resources (e.g. up to 20 linked JS files) pay
+# that cost repeatedly. get_session() returns one process-wide pooled Session so
+# same-host bursts reuse connections. Auth is applied per-call via merge_auth()/
+# auth_cookies() rather than baked into session defaults, to avoid leaking
+# cookies across unrelated target hosts.
+_http_session = None
+_http_session_lock = _threading.Lock()
+
+
+def get_session():
+    """Return a process-wide connection-pooled ``requests.Session`` with retry."""
+    global _http_session
+    import requests as _req
+    from requests.adapters import HTTPAdapter
+    with _http_session_lock:
+        if _http_session is None:
+            sess = _req.Session()
+            try:
+                from urllib3.util.retry import Retry
+                retry = Retry(
+                    total=MAX_RETRIES, connect=MAX_RETRIES, read=MAX_RETRIES,
+                    backoff_factor=0.5,
+                    status_forcelist=(500, 502, 503, 504),
+                    allowed_methods=frozenset(
+                        ["GET", "HEAD", "OPTIONS", "POST"]),
+                    raise_on_status=False,
+                )
+                adapter = HTTPAdapter(max_retries=retry,
+                                      pool_connections=32, pool_maxsize=64)
+            except Exception:
+                adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64)
+            sess.mount("http://", adapter)
+            sess.mount("https://", adapter)
+            _http_session = sess
+        return _http_session
+
+
+def reset_session() -> None:
+    """Close and drop the shared HTTP session (used by tests / config reload)."""
+    global _http_session
+    with _http_session_lock:
+        if _http_session is not None:
+            try:
+                _http_session.close()
+            except Exception:
+                pass
+            _http_session = None
+
+
+# ---------------------------------------------------------------------------
+# Shared analysis helpers used by both the sync scanners (web_attacks) and
+# their async twins (async_scan). Extracted here so the analysis logic lives
+# in exactly one place.
+# ---------------------------------------------------------------------------
+def _analyze_cors(url_host, origin: str, acao, acac) -> dict:
+    """Classify a single CORS probe result.
+
+    Returns ``{"origin","acao","acac","risky","notes"}`` using the shared
+    reflected-origin / wildcard / creds-with-non-wildcard rules.
+    """
+    risky = False
+    notes: list[str] = []
+    if acao == origin:
+        risky = True
+        notes.append("reflected origin")
+    if acao == "*":
+        notes.append("wildcard")
+    if acac and acac.lower() == "true" and acao and acao != "*":
+        notes.append("creds=true with non-wildcard ACAO")
+        risky = True
+    return {"origin": origin, "acao": acao, "acac": acac,
+            "risky": risky, "notes": notes}
+
+
+# WAF fingerprint signatures — shared by sync waf_detect and async
+# waf_detect_async. name, list of (where, regex); where ∈ header/cookie/body/server.
+WAF_SIGNATURES: list[tuple[str, list[tuple[str, str]]]] = [
+    ("Cloudflare",        [("header", "cf-ray"), ("server", "cloudflare")]),
+    ("AWS WAF",           [("header", "x-amzn-requestid"), ("header", "x-amz-cf-id")]),
+    ("Akamai",            [("header", "akamai-"), ("server", "akamai")]),
+    ("Imperva Incapsula", [("cookie", "incap_ses"), ("cookie", "visid_incap")]),
+    ("Sucuri",            [("server", "sucuri/"), ("header", "x-sucuri-id")]),
+    ("F5 BIG-IP",         [("cookie", "bigipserver"), ("cookie", "ts[a-z0-9]+=")]),
+    ("Barracuda",         [("cookie", "barra_counter_session"), ("server", "barracuda")]),
+    ("ModSecurity",       [("server", "mod_security"), ("body", "mod_security")]),
+    ("Wallarm",           [("header", "x-wallarm")]),
+    ("StackPath",         [("server", "stackpath")]),
+    ("Fastly",            [("header", "fastly-debug-digest"), ("server", "fastly")]),
+    ("Azure Front Door",  [("header", "x-azure-ref")]),
+    ("Google Cloud Armor",[("server", "google frontend")]),
+]
+
+
+def _match_waf(headers_str: str, cookies_str: str, server: str,
+               body: str) -> set:
+    """Return the set of WAF names whose signatures match a response.
+
+    ``headers_str`` is a newline-joined ``key: value`` blob (keys lowercased),
+    ``cookies_str`` a newline-joined ``name=`` blob, ``server`` the lowercased
+    Server header, and ``body`` the (possibly un-lowercased) response body.
+    """
+    detected: set = set()
+    body_lower = body.lower()
+    for name, sigs in WAF_SIGNATURES:
+        for where, pattern in sigs:
+            target = {
+                "header": headers_str,
+                "cookie": cookies_str,
+                "server": server,
+                "body": body_lower,
+            }.get(where, "")
+            if re.search(pattern, target, re.I):
+                detected.add(name)
+                break
+    return detected
 
 

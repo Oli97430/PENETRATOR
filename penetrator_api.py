@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Depends, Header, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse
 from pydantic import BaseModel, field_validator
 
 from gui import engine as E
@@ -91,6 +91,21 @@ if _CORS_ORIGINS:
 
 # Allowed directory for SARIF export (restrict file writes)
 _SAFE_REPORT_DIR = _HERE / "data" / "reports"
+
+# ---------------------------------------------------------------------------
+# Real-time dashboard — served from the API origin so its WebSocket connects
+# same-origin (ws:// on http, wss:// on https) with no mixed-content block, and
+# the API key never lands under a public github.io origin.
+# ---------------------------------------------------------------------------
+_DASHBOARD_FILE = _HERE / "docs" / "dashboard.html"
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard():
+    """Serve the real-time scan dashboard (same origin as /ws/scan)."""
+    if not _DASHBOARD_FILE.is_file():
+        return PlainTextResponse("dashboard.html not found", status_code=404)
+    return FileResponse(str(_DASHBOARD_FILE), media_type="text/html")
 
 
 # ---------------------------------------------------------------------------
@@ -214,6 +229,9 @@ async def _global_exception_handler(request, exc):
 
 
 # ===== SSRF Protection =====================================================
+# Explicit bl* nets kept for clarity/logging; the primary gate is
+# ``not ip.is_global`` which also covers CGNAT (100.64/10), reserved, multicast,
+# unspecified, documentation ranges, etc. without enumerating them all.
 _SSRF_BLOCKED_NETS = [
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -221,27 +239,93 @@ _SSRF_BLOCKED_NETS = [
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),   # CGNAT / RFC 6598
+    ipaddress.ip_network("192.0.0.0/24"),    # IETF protocol assignments
+    ipaddress.ip_network("192.0.2.0/24"),    # TEST-NET-1
+    ipaddress.ip_network("198.18.0.0/15"),   # benchmarking
+    ipaddress.ip_network("198.51.100.0/24"), # TEST-NET-2
+    ipaddress.ip_network("203.0.113.0/24"),  # TEST-NET-3
+    ipaddress.ip_network("240.0.0.0/4"),     # reserved / future use
+    ipaddress.ip_network("255.255.255.255/32"),
     ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),
-    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("::/128"),          # unspecified
+    ipaddress.ip_network("fc00::/7"),        # unique-local
+    ipaddress.ip_network("fe80::/10"),       # link-local
+    ipaddress.ip_network("::ffff:0:0/96"),   # IPv4-mapped IPv6
+    ipaddress.ip_network("64:ff9b::/96"),    # NAT64
+    ipaddress.ip_network("2001:db8::/32"),   # documentation
 ]
 
 
-def _is_internal_target(host: str) -> bool:
-    """Return True if the target resolves to an internal/loopback IP."""
+def _normalize_ip_literal(host: str):
+    """Return an ip_address if *host* is any numeric IP literal, else None.
+
+    Catches obfuscated forms the stdlib ``ip_address`` rejects but that OS
+    resolvers may still accept: decimal (``2130706433``), hex (``0x7f000001``),
+    and dotted octal/hex (``0177.0.0.1``, ``0x7f.0.0.1``).
+    """
+    h = host.strip().rstrip(".")
+    # Plain / standard textual form first.
     try:
-        ip = ipaddress.ip_address(host)
+        return ipaddress.ip_address(h)
     except ValueError:
-        # It's a hostname — resolve it
+        pass
+    # Bare integer (decimal or 0x-hex) → 32-bit IPv4.
+    try:
+        val = int(h, 0) if h.lower().startswith("0x") else int(h)
+        if 0 <= val <= 0xFFFFFFFF:
+            return ipaddress.ip_address(val)
+    except ValueError:
+        pass
+    # Dotted forms with octal/hex octets (inet_aton style).
+    parts = h.split(".")
+    if 1 < len(parts) <= 4 and all(parts):
         try:
-            resolved = socket.getaddrinfo(host, None, socket.AF_UNSPEC)
-            ips = {ipaddress.ip_address(r[4][0]) for r in resolved}
-        except (socket.gaierror, OSError):
-            return False
-        return any(
-            ip_ in net for ip_ in ips for net in _SSRF_BLOCKED_NETS
-        )
-    return any(ip in net for net in _SSRF_BLOCKED_NETS)
+            nums = [int(p, 0) if p.lower().startswith("0x")
+                    else (int(p, 8) if p.startswith("0") and p != "0" else int(p))
+                    for p in parts]
+            if len(nums) == 4 and all(0 <= n <= 255 for n in nums):
+                return ipaddress.ip_address(".".join(str(n) for n in nums))
+        except ValueError:
+            pass
+    return None
+
+
+def _ip_is_blocked(ip) -> bool:
+    """True if an ip_address object is internal/reserved/non-global."""
+    # Unwrap IPv4-mapped IPv6 (::ffff:a.b.c.d) to its embedded v4 address.
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if any(ip in net for net in _SSRF_BLOCKED_NETS):
+        return True
+    # Catch-all: anything not globally routable is off-limits.
+    return (not ip.is_global) or ip.is_loopback or ip.is_private \
+        or ip.is_link_local or ip.is_reserved or ip.is_multicast \
+        or ip.is_unspecified
+
+
+def _is_internal_target(host: str) -> bool:
+    """Return True if *host* is (or resolves to) an internal/reserved IP.
+
+    Fails CLOSED: an unresolvable host is treated as blocked so a name that
+    fails resolution at check-time (but might resolve internally later, i.e. a
+    DNS-rebinding attempt) is not silently allowed.
+    """
+    if not host:
+        return True
+    literal = _normalize_ip_literal(host)
+    if literal is not None:
+        return _ip_is_blocked(literal)
+    # Hostname — resolve every A/AAAA record and block if ANY is internal.
+    try:
+        resolved = socket.getaddrinfo(host, None, socket.AF_UNSPEC)
+        ips = {ipaddress.ip_address(r[4][0]) for r in resolved}
+    except (socket.gaierror, OSError, ValueError):
+        return True  # fail closed
+    if not ips:
+        return True
+    return any(_ip_is_blocked(ip) for ip in ips)
 
 
 _SSRF_PROTECTION = os.environ.get("PENETRATOR_SSRF_PROTECTION", "1") not in ("0", "false", "no")
@@ -323,6 +407,39 @@ class PortScanRequest(BaseModel):
     @classmethod
     def check_ports(cls, v):
         return _validate_ports_str(v)
+
+
+class AuthContextRequest(BaseModel):
+    """Auth material for scanning login-gated targets (see /config/auth)."""
+    headers: dict[str, str] | None = None
+    cookies: dict[str, str] | None = None
+    bearer: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Authenticated-scan context — set cookies/headers/bearer once so every
+# subsequent web scan reaches login-gated surfaces. Values are never echoed
+# back (auth_status() returns only names + a boolean).
+# ---------------------------------------------------------------------------
+@app.post("/config/auth")
+def config_set_auth(req: AuthContextRequest, _=Depends(verify_key)):
+    """Install auth material merged into subsequent scan requests."""
+    E.set_auth_context(headers=req.headers, cookies=req.cookies,
+                       bearer=req.bearer)
+    return {"result": E.auth_status()}
+
+
+@app.get("/config/auth")
+def config_get_auth(_=Depends(verify_key)):
+    """Report whether an auth context is set (without leaking values)."""
+    return {"result": E.auth_status()}
+
+
+@app.delete("/config/auth")
+def config_clear_auth(_=Depends(verify_key)):
+    """Clear the auth context (return to anonymous scanning)."""
+    E.clear_auth_context()
+    return {"result": E.auth_status()}
 
 
 class _UrlModel(BaseModel):
@@ -534,15 +651,15 @@ def scan_ports(req: PortScanRequest, _=Depends(verify_key)):
         if "-" in parts and "," not in parts:
             lo, hi = parts.split("-", 1)
             start, end = int(lo), int(hi)
-            result = E.scan_ports(req.target, start, end, threads=50, timeout=1.0, log=log)
+            # Async engine: ~5x faster than the threaded scanner on big ranges.
+            result = E.scan_ports_async(req.target, start, end,
+                                        concurrency=500, timeout=1.0, log=log)
         else:
-            # Comma-separated list — scan only the specified ports
+            # Comma-separated list — probe exactly the specified ports,
+            # concurrently (no more one-port-at-a-time sequential loop).
             port_list = sorted({int(p) for p in parts.split(",")})
-            # Scan each port individually using range(port, port)
-            result = []
-            for port in port_list:
-                if E.scan_ports(req.target, port, port, threads=1, timeout=1.0, log=log):
-                    result.append(port)
+            result = E.scan_port_list_async(req.target, port_list,
+                                            concurrency=200, timeout=1.0, log=log)
         return {"result": result, "log": log.entries}
     except ValueError as exc:
         raise HTTPException(400, f"Invalid port specification: {exc}")
@@ -650,7 +767,9 @@ def scan_cors(req: CorsRequest, _=Depends(verify_key)):
 def scan_subdomains(req: SubdomainFindRequest, _=Depends(verify_key)):
     log = LogCollector()
     try:
-        result = E.find_subdomains(req.domain, req.threads, log=log)
+        # Async DNS enumeration (falls back to the threaded scanner if aiohttp
+        # is unavailable — see async_scan.py).
+        result = E.find_subdomains_async(req.domain, req.threads, log=log)
         return {"result": result, "log": log.entries}
     except Exception:
         _logger.exception("Endpoint error")
@@ -662,7 +781,8 @@ def scan_buster(req: BusterRequest, _=Depends(verify_key)):
     _check_ssrf(req.url)
     log = LogCollector()
     try:
-        result = E.buster(req.url, E.DEFAULT_WEB_PATHS, req.threads, log=log)
+        # Async directory buster — far faster on big wordlists.
+        result = E.buster_async(req.url, E.DEFAULT_WEB_PATHS, req.threads, log=log)
         return {"result": result, "log": log.entries}
     except Exception:
         _logger.exception("Endpoint error")
@@ -1051,20 +1171,27 @@ import queue as _ws_queue
 
 
 _SCAN_REGISTRY: dict[str, callable] = {
-    "ports": lambda p, log: E.scan_ports(p["target"], int(p.get("start", 1)),
-                                          int(p.get("end", 1024)),
-                                          int(p.get("threads", 50)),
-                                          float(p.get("timeout", 1)), log),
+    "ports": lambda p, log: E.scan_ports_async(p["target"], int(p.get("start", 1)),
+                                               int(p.get("end", 1024)),
+                                               int(p.get("threads", 500)),
+                                               float(p.get("timeout", 1)), log),
     "headers": lambda p, log: E.check_security_headers(p["target"], log),
     "cors": lambda p, log: E.cors_test(p["target"], log),
     "sqli": lambda p, log: E.sqli_detect(p["target"], log),
     "xss": lambda p, log: E.xss_reflected(p["target"], log),
-    "subdomains": lambda p, log: E.find_subdomains(p["target"],
-                                                     int(p.get("threads", 10)), log),
+    "subdomains": lambda p, log: E.find_subdomains_async(p["target"],
+                                                     int(p.get("threads", 50)), log),
     "tech": lambda p, log: E.tech_fingerprint(p["target"], log),
     "whois": lambda p, log: E.whois_lookup(p["target"], log),
     "waf": lambda p, log: E.waf_detect(p["target"], log),
+    "secrets": lambda p, log: E.secrets_scan(p["target"], log,
+                                              int(p.get("max_depth", 3))),
 }
+
+# Scans that can read the API host's own filesystem when given a local path.
+# Over the network these must be constrained to remote http(s) URL targets so a
+# client cannot turn them into an arbitrary-local-file read.
+_URL_ONLY_SCANS: frozenset[str] = frozenset({"secrets"})
 
 
 @app.websocket("/ws/scan")
@@ -1102,6 +1229,18 @@ async def ws_scan(ws: WebSocket):
         return
 
     target = params.get("target", "")
+
+    # Filesystem-capable scans must NOT accept local paths over the network.
+    # secrets_scan() treats non-URL targets as local paths and walks the API
+    # host's own disk — an authenticated client could exfiltrate server-side
+    # files. Restrict such scans to http(s) URL targets only.
+    if scan_name in _URL_ONLY_SCANS and not target.startswith(("http://", "https://")):
+        await ws.send_json({"type": "error",
+                            "detail": f"Scan '{scan_name}' only accepts http(s) URL "
+                                      "targets over the API (local paths are refused)."})
+        await ws.close(code=1003)
+        return
+
     if target and _SSRF_PROTECTION and _is_internal_target(target):
         await ws.send_json({"type": "error", "detail": "SSRF blocked: internal target"})
         await ws.close(code=1003)

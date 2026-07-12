@@ -35,3 +35,9 @@ stego.txt
 
 # Internal-only docs
 README.full.md
+
+# Runtime / build artifacts
+.coverage
+coverage.xml
+data/*.db
+.claude/

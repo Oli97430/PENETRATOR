@@ -60,7 +60,7 @@ With **125+ specialized tools** across **22 categories**, PENETRATOR covers the 
 
 | Category | Capabilities |
 | :--- | :--- |
-| **Recon & OSINT** | Port scanning (sync + async), DNS, WHOIS, Subdomain enumeration, GitHub Dorking, Email/Phone/Geo lookup, Certificate Transparency monitoring. |
+| **Recon & OSINT** | Port scanning (sync + async), DNS, WHOIS, Subdomain enumeration, GitHub Dorking, Secrets scanning (18 credential patterns, URL or local tree), Email/Phone/Geo lookup, Certificate Transparency monitoring. |
 | **Web Security** | SQLi, XSS, SSRF, XXE, LFI, CRLF injection, SSTI (10 template engines), Directory Brute-forcing, WAF detection, Open redirect, HTTP smuggling, Prototype pollution. |
 | **Auth & Crypto** | Password cracking, Hash ID, JWT decode/brute/none-attack/key-confusion, RSA analyzer, Cookie audit, CSRF analyzer, OAuth2 redirect tester. |
 | **Cloud & Infra** | S3 Bucket enum, Azure Blob, Firebase, LDAP, SMB, Kerberos, SNMP walk, DNS rebinding, Virtual host discovery. |
@@ -165,7 +165,7 @@ Connect to `/ws/scan` for real-time scan output:
 const ws = new WebSocket("ws://localhost:8000/ws/scan");
 ws.onopen = () => ws.send(JSON.stringify({
   api_key: "your-secret-key",
-  scan: "headers",           // ports, cors, sqli, xss, subdomains, tech, whois, waf
+  scan: "headers",           // headers, ports, cors, sqli, xss, subdomains, tech, whois, waf, secrets
   params: { target: "example.com" }
 }));
 ws.onmessage = (e) => {
@@ -174,6 +174,10 @@ ws.onmessage = (e) => {
   if (msg.type === "result") console.log("Done:", msg.data);
 };
 ```
+
+Prefer a UI? A ready-made **real-time dashboard** ships at [`docs/dashboard.html`](docs/dashboard.html)
+(also served from the [live site](https://oli97430.github.io/PENETRATOR/dashboard.html)) — point it at
+your API, pick one of the 10 scan types, and watch the log and results stream in live.
 
 ### Environment Variables
 
@@ -253,9 +257,9 @@ def run(values: dict, log) -> dict:
 - [x] CVSS v3.1 calculator
 - [x] JWT attack tools (none-algorithm, key confusion)
 - [x] SQLite persistence layer
-- [ ] Real-time vulnerability dashboard
-- [ ] Enhanced async scanning engine
-- [ ] WebSocket-based live scan streaming
+- [x] WebSocket-based live scan streaming (`/ws/scan`)
+- [x] Real-time vulnerability dashboard (`docs/dashboard.html`)
+- [x] Enhanced async scanning engine (headers, tech, WAF async variants)
 - [ ] Collaborative multi-user sessions
 
 ---

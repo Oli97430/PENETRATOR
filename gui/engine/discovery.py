@@ -1,4 +1,5 @@
 from gui.engine._core import *
+import re
 
 # 37. Virtual Host Discovery
 # ---------------------------------------------------------------------------
@@ -26,7 +27,7 @@ def vhost_discover(ip: str, wordlist: list[str] | str, log: Logger) -> list[dict
     baseline_len = 0
     try:
         resp = requests.get(f"http://{ip}", timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                            headers={"Host": "nonexistent.invalid", "User-Agent": random_ua()})
+                            headers=merge_auth({"Host": "nonexistent.invalid"}))
         baseline_len = len(resp.text)
     except requests.RequestException:
         pass
@@ -38,7 +39,7 @@ def vhost_discover(ip: str, wordlist: list[str] | str, log: Logger) -> list[dict
             break
         try:
             resp = requests.get(f"http://{ip}", timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                headers={"Host": hostname, "User-Agent": random_ua()})
+                                headers=merge_auth({"Host": hostname}))
             resp_len = len(resp.text)
             # Significant difference from baseline suggests a real vhost
             if abs(resp_len - baseline_len) > 50 and resp.status_code != 404:
@@ -75,9 +76,13 @@ def js_endpoint_extract(url: str, log: Logger) -> dict:
     log(f"[*] JS endpoint extraction: {url}", "cyan")
     result: dict = {"url": url, "scripts": [], "endpoints": [], "full_urls": []}
 
+    # Reuse one pooled connection for the page + all linked JS files (same host).
+    sess = get_session()
+    headers = merge_auth()
+    cookies = auth_cookies() or None
     try:
-        resp = requests.get(url, timeout=15, verify=TLS_VERIFY,
-                            headers={"User-Agent": random_ua()})
+        resp = sess.get(url, timeout=15, verify=TLS_VERIFY,
+                        headers=headers, cookies=cookies)
     except requests.RequestException as exc:
         log(f"[-] {exc}", "err")
         return result
@@ -91,15 +96,15 @@ def js_endpoint_extract(url: str, log: Logger) -> dict:
     result["scripts"] = script_srcs[:50]
     log(f"  Found {len(script_srcs)} external scripts, {len(inline_scripts)} inline", "info")
 
-    # Fetch external scripts
+    # Fetch external scripts (keep-alive reuses the connection)
     from urllib.parse import urljoin
     for src in script_srcs[:20]:
         if _should_stop():
             break
         full_url = urljoin(url, src)
         try:
-            js_resp = requests.get(full_url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                   headers={"User-Agent": random_ua()})
+            js_resp = sess.get(full_url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
+                               headers=headers, cookies=cookies)
             all_js += "\n" + js_resp.text
         except requests.RequestException:
             pass
@@ -162,7 +167,7 @@ def param_discovery(url: str, wordlist: list[str] | str | None, log: Logger) -> 
     # Get baseline
     try:
         baseline = requests.get(url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                headers={"User-Agent": random_ua()})
+                                headers=merge_auth())
         baseline_size = len(baseline.text)
         baseline_status = baseline.status_code
     except requests.RequestException as exc:
@@ -177,7 +182,7 @@ def param_discovery(url: str, wordlist: list[str] | str | None, log: Logger) -> 
         test_url = f"{url}{sep}{param}=FUZZ_PENETRATOR"
         try:
             resp = requests.get(test_url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                headers={"User-Agent": random_ua()})
+                                headers=merge_auth())
             size_diff = abs(len(resp.text) - baseline_size)
             if size_diff > 50 or resp.status_code != baseline_status:
                 result["found_get"].append({
@@ -194,7 +199,7 @@ def param_discovery(url: str, wordlist: list[str] | str | None, log: Logger) -> 
             break
         try:
             resp = requests.post(url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY, data={param: "FUZZ"},
-                                 headers={"User-Agent": random_ua()})
+                                 headers=merge_auth())
             size_diff = abs(len(resp.text) - baseline_size)
             if size_diff > 50 or resp.status_code != baseline_status:
                 result["found_post"].append({
@@ -267,12 +272,17 @@ TECH_SIGNATURES = {
 def tech_fingerprint(url: str, log: Logger) -> dict:
     """Fingerprint web technologies (Wappalyzer-style)."""
     import requests
+    cache_key = f"techfp:{url}"
+    cached = cache_get(cache_key)
+    if cached is not None:
+        log("[*] Returning cached tech-fingerprint result", "cyan")
+        return cached
     log(f"[*] Technology fingerprinting: {url}", "cyan")
     result: dict = {"url": url, "technologies": [], "details": {}}
 
     try:
         resp = requests.get(url, timeout=15, verify=TLS_VERIFY,
-                            headers={"User-Agent": random_ua()},
+                            headers=merge_auth(),
                             allow_redirects=True)
     except requests.RequestException as exc:
         log(f"[-] {exc}", "err")
@@ -315,6 +325,7 @@ def tech_fingerprint(url: str, log: Logger) -> dict:
     else:
         log(f"[*] {len(found)} technology(ies) identified", "cyan")
     session_set("last_tech_fp", result)
+    cache_set(cache_key, result)
     return result
 
 
@@ -425,9 +436,8 @@ def http2_smuggling(url: str, log: Logger) -> dict:
             break
         try:
             resp = requests.post(url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                 headers={**payload["headers"],
-                                          "Host": host,
-                                          "User-Agent": random_ua()},
+                                 headers=merge_auth({**payload["headers"],
+                                                     "Host": host}),
                                  data=payload["body"])
             # Check for desync indicators
             is_suspicious = resp.status_code in (400, 500, 502, 503)
@@ -480,7 +490,7 @@ def prototype_pollution_scan(url: str, log: Logger) -> dict:
         test_url = f"{url}{sep}{payload}"
         try:
             resp = requests.get(test_url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                headers={"User-Agent": random_ua()})
+                                headers=merge_auth())
             reflected = "polluted" in resp.text
             test_r = {"payload": payload, "method": "GET",
                       "reflected": reflected, "status": resp.status_code}
@@ -503,7 +513,7 @@ def prototype_pollution_scan(url: str, log: Logger) -> dict:
                 json_body = {"__proto__": {"test": "polluted"}}
                 json_label = "JSON __proto__"
             resp = requests.post(url, json=json_body, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                 headers={"User-Agent": random_ua()})
+                                 headers=merge_auth())
             reflected = "polluted" in resp.text
             test_r = {"payload": json_label, "method": "POST",
                       "reflected": reflected, "status": resp.status_code}
@@ -554,7 +564,7 @@ def ssti_scan(url: str, param: str, log: Logger) -> dict:
         test_url = f"{url}{sep}{param}={urllib.parse.quote(payload)}"
         try:
             resp = requests.get(test_url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                headers={"User-Agent": random_ua()})
+                                headers=merge_auth())
             if expected.lower() in resp.text.lower():
                 result["findings"].append({
                     "payload": payload, "engine": engine,
@@ -615,8 +625,7 @@ def insecure_deser_test(url: str, log: Logger) -> dict:
 
         try:
             resp = requests.post(url, data=body, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
-                                 headers={"Content-Type": content_type,
-                                          "User-Agent": random_ua()})
+                                 headers=merge_auth({"Content-Type": content_type}))
             # Check if response reveals deserialization processing
             detected = bool(re.search(detection, resp.text, re.IGNORECASE))
             test_r = {
@@ -637,6 +646,141 @@ def insecure_deser_test(url: str, log: Logger) -> dict:
     else:
         log("[+] No deserialization vulnerabilities detected", "ok")
     session_set("last_deser_test", result)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Secrets Scanner — detect leaked API keys, tokens, credentials in source
+# ---------------------------------------------------------------------------
+_SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
+    ("AWS Access Key",        re.compile(r"AKIA[0-9A-Z]{16}")),
+    ("AWS Secret Key",        re.compile(r"(?i)aws[_\-]?secret[_\-]?access[_\-]?key\s*[=:]\s*['\"]?([A-Za-z0-9/+=]{40})")),
+    ("GitHub Token",          re.compile(r"gh[pousr]_[A-Za-z0-9_]{36,255}")),
+    ("GitHub Classic Token",  re.compile(r"ghp_[A-Za-z0-9]{36}")),
+    ("Google API Key",        re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
+    ("Slack Token",           re.compile(r"xox[bpors]-[0-9]{10,13}-[0-9]{10,13}-[a-zA-Z0-9]{24,34}")),
+    ("Slack Webhook",         re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[a-zA-Z0-9]{24}")),
+    ("Stripe Secret Key",     re.compile(r"sk_live_[0-9a-zA-Z]{24,99}")),
+    ("Stripe Publishable",    re.compile(r"pk_live_[0-9a-zA-Z]{24,99}")),
+    ("Heroku API Key",        re.compile(r"(?i)heroku[_\-]?api[_\-]?key\s*[=:]\s*['\"]?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")),
+    ("Private Key",           re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
+    ("JWT Token",             re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_\-]{10,}")),
+    ("Generic Secret",        re.compile(r"(?i)(?:api[_\-]?key|secret|password|token|auth)\s*[=:]\s*['\"]([A-Za-z0-9/+=_\-]{16,})['\"]")),
+    ("SendGrid Key",          re.compile(r"SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}")),
+    ("Twilio Key",            re.compile(r"SK[a-f0-9]{32}")),
+    ("Mailgun Key",           re.compile(r"key-[0-9a-zA-Z]{32}")),
+    ("Firebase Key",          re.compile(r"AAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{140}")),
+    ("Azure Storage Key",     re.compile(r"DefaultEndpointsProtocol=https;AccountName=[^;]+;AccountKey=[A-Za-z0-9/+=]{88}")),
+]
+
+
+def secrets_scan(target: str, log: Logger, max_depth: int = 3) -> dict:
+    """Scan a URL or local path for leaked secrets (API keys, tokens, credentials).
+
+    *target* can be a URL (fetches page source + linked JS files)
+    or a local file/directory path.
+    """
+    import os
+    findings: list[dict] = []
+    files_scanned = 0
+
+    def _scan_text(text: str, source: str):
+        for name, pattern in _SECRET_PATTERNS:
+            for match in pattern.finditer(text):
+                snippet = match.group(0)
+                if len(snippet) > 80:
+                    snippet = snippet[:40] + "..." + snippet[-20:]
+                finding = {
+                    "type": name,
+                    "source": source,
+                    "line": text[:match.start()].count("\n") + 1,
+                    "match": snippet,
+                }
+                findings.append(finding)
+                log(f"[!] {name} found in {source}:{finding['line']}", "err")
+
+    log(f"[*] Secrets scan: {target}", "cyan")
+
+    if target.startswith(("http://", "https://")):
+        import requests
+        sess = get_session()
+        headers = merge_auth()
+        cookies = auth_cookies() or None
+        try:
+            resp = _retry(sess.get, target, timeout=REQUEST_TIMEOUT,
+                          headers=headers, cookies=cookies, verify=TLS_VERIFY)
+            _scan_text(resp.text, target)
+            files_scanned += 1
+
+            import re as _re
+            js_urls = _re.findall(r'src=["\']([^"\']*\.js(?:\?[^"\']*)?)["\']', resp.text)
+            from urllib.parse import urljoin
+            for js_url in js_urls[:20]:
+                if _should_stop():
+                    break
+                full = urljoin(target, js_url)
+                try:
+                    js_resp = sess.get(full, timeout=REQUEST_TIMEOUT,
+                                       headers=headers, cookies=cookies,
+                                       verify=TLS_VERIFY)
+                    _scan_text(js_resp.text, full)
+                    files_scanned += 1
+                except requests.RequestException:
+                    pass
+        except requests.RequestException as exc:
+            log(f"[-] {exc}", "err")
+    else:
+        target_path = Path(target)
+        if target_path.is_file():
+            try:
+                text = target_path.read_text(errors="replace")
+                _scan_text(text, str(target_path))
+                files_scanned += 1
+            except OSError as exc:
+                log(f"[-] {exc}", "err")
+        elif target_path.is_dir():
+            text_exts = {".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".yml",
+                         ".yaml", ".env", ".cfg", ".conf", ".ini", ".xml",
+                         ".sh", ".bash", ".ps1", ".rb", ".php", ".go",
+                         ".java", ".cs", ".tf", ".hcl", ".toml"}
+            for root, dirs, files in os.walk(str(target_path)):
+                depth = root.replace(str(target_path), "").count(os.sep)
+                if depth >= max_depth:
+                    dirs.clear()
+                    continue
+                dirs[:] = [d for d in dirs if d not in
+                           {".git", "node_modules", "__pycache__", ".venv", "venv",
+                            "dist", "build", ".tox"}]
+                for fname in files:
+                    if _should_stop():
+                        break
+                    fpath = Path(root) / fname
+                    if fpath.suffix.lower() not in text_exts:
+                        continue
+                    if fpath.stat().st_size > 2 * 1024 * 1024:
+                        continue
+                    try:
+                        text = fpath.read_text(errors="replace")
+                        _scan_text(text, str(fpath))
+                        files_scanned += 1
+                    except OSError:
+                        pass
+        else:
+            log(f"[-] Target not found: {target}", "err")
+
+    result = {
+        "target": target,
+        "files_scanned": files_scanned,
+        "secrets_found": len(findings),
+        "findings": findings,
+    }
+
+    if findings:
+        log(f"[!] {len(findings)} secret(s) found across {files_scanned} file(s)!", "err")
+    else:
+        log(f"[+] No secrets found in {files_scanned} file(s)", "ok")
+
+    session_set("last_secrets_scan", result)
     return result
 
 

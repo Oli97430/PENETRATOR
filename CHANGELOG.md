@@ -7,6 +7,111 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+- **WebSocket live scan streaming** — new `/ws/scan` endpoint streams scan log
+  lines as they happen and the final result over a single connection. API-key
+  authenticated and SSRF-guarded, with **10 scan types**: `ports`, `headers`,
+  `cors`, `sqli`, `xss`, `subdomains`, `tech`, `whois`, `waf`, `secrets`.
+- **Real-time web dashboard** (`docs/dashboard.html`) — browser UI that connects
+  to `/ws/scan` and renders the live log and results as a scan runs.
+- **Secrets scanner** — `secrets_scan()` (`gui/engine/discovery.py`) hunts leaked
+  credentials with **18 regex patterns** (AWS access/secret keys, GitHub tokens,
+  Google / Stripe / Slack / SendGrid / Twilio / Mailgun / Firebase / Azure keys,
+  Heroku keys, Slack webhooks, JWTs, PEM private keys, and generic `key=…`
+  secrets). Scans a URL (page body + linked JS) or a local file / directory tree
+  (depth-limited).
+- **Results cache** — `cache_get()` / `cache_set()` / `cache_clear()` in
+  `gui/engine/_core.py`. TTL configurable via `PENETRATOR_CACHE_TTL`
+  (default **300s**), capped at **200 entries** with LRU eviction.
+- **Streaming SARIF export** — `SarifStream` class (`gui/engine/reporting.py`)
+  flushes findings to disk incrementally (every *N* results) instead of buffering
+  an entire run in memory.
+- **New async scanners** (`gui/engine/async_scan.py`): `check_security_headers_async`,
+  `tech_fingerprint_async`, and `waf_detect_async`.
+- **Authenticated scanning** — a session/auth context (`set_auth_context()` /
+  `clear_auth_context()` / `auth_status()` in `gui/engine/_core.py`, and the
+  REST `POST|GET|DELETE /config/auth`) lets every web scanner reach login-gated
+  surfaces. Cookies, custom headers, or a bearer token are merged into scan
+  requests via `merge_auth()` / `auth_cookies()` — injected only into
+  target-directed requests, never into third-party OSINT calls. Values are never
+  echoed back (`auth_status()` returns only names + a boolean).
+- **Async engine wired into the REST/WS API** — `/scan/ports`, `/scan/buster`,
+  and `/scan/subdomains` (and the WebSocket `ports` / `subdomains` scans) now
+  call the async scanners (`scan_ports_async`, `buster_async`,
+  `find_subdomains_async`), which were previously implemented but unreachable.
+  New `scan_port_list_async()` probes an explicit comma-separated port list
+  concurrently instead of one port at a time.
+- **Shared pooled HTTP session** — `get_session()` / `reset_session()`
+  (`gui/engine/_core.py`) provide one process-wide connection-pooled
+  `requests.Session` with retry/backoff, so serial same-host bursts (e.g. the up
+  to 20 linked JS files fetched by `secrets_scan` and `js_endpoint_extract`)
+  reuse keep-alive connections.
+- **Dashboard served from the API origin** — new `GET /dashboard` route serves
+  `docs/dashboard.html` from the API so its WebSocket connects same-origin
+  (`ws://` on http, `wss://` on https) with no mixed-content block. The dashboard
+  now derives its WebSocket host from `window.location` and exposes a host
+  override field.
+- **Landing page social metadata** — the landing page (`docs/index.html`) now
+  carries **Open Graph + Twitter Card meta tags** and an emoji **favicon** for
+  rich link previews.
+- **GitHub Pages CI** — `.github/workflows/pages.yml` auto-deploys `docs/`
+  (landing page + dashboard) to GitHub Pages on every push that touches `docs/`.
+- **Coverage gate in CI** — `pytest --cov-fail-under=60`; coverage XML uploaded
+  to Codecov on the Python 3.12 job.
+- **mypy type-check step** in CI (advisory) over `gui/engine/` and `penetrator_api.py`.
+- **Multi-stage Dockerfile** — dependencies built in a `builder` stage and copied
+  into a slim runtime image (no build toolchain in the final image).
+- **Repository discoverability** — **20 GitHub topics** set (penetration-testing,
+  pentesting, security-tools, ethical-hacking, osint, fastapi, websocket,
+  vulnerability-scanner, web-security, network-security, reconnaissance,
+  security-audit, sql-injection, xss, bug-bounty, cybersecurity, infosec,
+  hacking-tools, windows, python) plus the project **homepage**
+  (https://oli97430.github.io/PENETRATOR/).
+- **New feature & regression tests** — added `tests/test_new_features.py`
+  covering the secrets scanner (URL/file/directory modes), `SarifStream`, the
+  results cache (TTL + LRU), the auth context, the pooled session, the hardened
+  SSRF classifier, and the async scanner runner bodies.
+
+### Changed
+- **Engine is now a package.** The single `gui/engine.py` (~7,600 lines) was split
+  into a `gui/engine/` package of **15 sub-modules** — `_core`, `recon`,
+  `passwords`, `web`, `forensic`, `osint`, `network`, `async_scan`, `advanced`,
+  `automation`, `integrations`, `defense`, `auth`, `discovery`, `reporting`.
+  `gui/engine/__init__.py` re-exports every public name, so existing
+  `from gui.engine import X` imports keep working unchanged.
+- **Docker image** rebuilt as a multi-stage build for a smaller runtime footprint.
+- **CI quality gates hardened** — `ruff check .` is now **blocking** (intentional
+  engine star-import patterns suppressed in `pyproject.toml`); a **blocking strict
+  mypy** step guards `gui/engine/_core.py` (full-surface mypy stays advisory);
+  new-code coverage is enforced by a **diff-cover ≥85%** gate on changed lines.
+- **Reproducible builds** — dependencies are now hash-pinned in `requirements.lock`
+  (generated by `scripts/lock-deps.*`) and installed with `--require-hashes` in CI,
+  the Dockerfile builder stage, and the release workflow.
+
+### Security
+- **SSRF protection hardened** (`penetrator_api.py`) — the target classifier now
+  **fails closed** on resolution failure (blocking DNS-rebinding attempts),
+  normalizes obfuscated IP literals (decimal / hex / dotted-octal), unwraps
+  IPv4-mapped IPv6, and blocks CGNAT (100.64/10), NAT64, and all reserved /
+  non-globally-routable ranges via an `is_global` catch-all.
+- **Secrets scan constrained over the network** — the WebSocket/REST `secrets`
+  scan now refuses non-URL (local filesystem path) targets, closing an
+  arbitrary-local-file-read vector where an authenticated client could walk the
+  API host's own disk.
+
+### Fixed
+- **Async WAF detection** — `waf_detect_async` now forwards response cookies to
+  the signature matcher (was passing an empty string), so cookie-based WAF
+  fingerprints (Incapsula, F5 BIG-IP, Barracuda) match in the async path too.
+- **Dashboard reconnect loop** — the connection probe no longer oscillates
+  between Connected/Disconnected against a healthy server; reconnection now uses
+  exponential backoff with jitter and a max-attempts cap.
+- **Dashboard mixed-content** — the dashboard derives its WebSocket URL from the
+  page origin (`wss://` on HTTPS) instead of a hardcoded `ws://localhost:8000`,
+  so it works when served over HTTPS / from the API origin.
+- **Web contrast (WCAG AA)** — the `--text-muted` token on the landing page and
+  dashboard was darkened-to-light to meet the 4.5:1 contrast minimum.
+
 ## [1.9.0] — 2026-05-24
 
 ### Added — 22-point quality & security roadmap (major items)

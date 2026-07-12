@@ -21,9 +21,19 @@ jobs:
           cache: pip
 
       - name: Install dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          # Prefer the hash-pinned lockfile for reproducible release builds.
+          if [ -f requirements.lock ]; then
+            if grep -q -- '--hash=' requirements.lock; then
+              pip install --require-hashes -r requirements.lock
+            else
+              pip install -r requirements.lock
+            fi
+          else
+            pip install -r requirements.txt
+          fi
           pip install pyinstaller
 
       - name: Build PENETRATOR.exe
@@ -33,6 +43,22 @@ jobs:
         run: |
           $size = (Get-Item dist/PENETRATOR.exe).Length / 1MB
           Write-Host "Built PENETRATOR.exe ($([math]::Round($size,1)) MB)"
+
+      - name: Generate SHA256SUMS for the EXE
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist/PENETRATOR.exe -Algorithm SHA256).Hash.ToLower()
+          # Standard `sha256sum -c` format: "<hash>  <filename>"
+          "$hash  PENETRATOR.exe" | Out-File -FilePath dist/SHA256SUMS -Encoding ascii -NoNewline
+          Write-Host "SHA256  $hash  PENETRATOR.exe"
+
+      - name: Generate SBOM (CycloneDX) for release
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          artifact-name: penetrator-sbom.cyclonedx.json
+          output-file: dist/penetrator-sbom.cyclonedx.json
 
       - name: Generate release notes from CHANGELOG
         id: notes
@@ -57,5 +83,8 @@ jobs:
         with:
           name: "PENETRATOR ${{ github.ref_name }}"
           body_path: release_notes.md
-          files: dist/PENETRATOR.exe
+          files: |
+            dist/PENETRATOR.exe
+            dist/SHA256SUMS
+            dist/penetrator-sbom.cyclonedx.json
           fail_on_unmatched_files: true

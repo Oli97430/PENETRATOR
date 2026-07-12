@@ -119,7 +119,7 @@ def csrf_analyze(url: str, log: Logger) -> dict:
 
     try:
         resp = requests.get(url, timeout=15, verify=TLS_VERIFY,
-                            headers={"User-Agent": random_ua()},
+                            headers=merge_auth(), cookies=auth_cookies() or None,
                             allow_redirects=True)
     except requests.RequestException as exc:
         log(f"[-] {exc}", "err")
@@ -170,7 +170,7 @@ def csrf_analyze(url: str, log: Logger) -> dict:
     # Try request without standard AJAX header
     try:
         resp2 = requests.post(url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY, data={},
-                              headers={"User-Agent": random_ua()})
+                              headers=merge_auth(), cookies=auth_cookies() or None)
         if resp2.status_code not in (403, 401, 405):
             result["issues"].append("POST accepted without CSRF header/token")
             result["score"] -= 20
@@ -197,7 +197,7 @@ def cookie_audit(url: str, log: Logger) -> dict:
 
     try:
         resp = requests.get(url, timeout=15, verify=TLS_VERIFY,
-                            headers={"User-Agent": random_ua()},
+                            headers=merge_auth(), cookies=auth_cookies() or None,
                             allow_redirects=True)
     except requests.RequestException as exc:
         log(f"[-] {exc}", "err")
@@ -304,7 +304,7 @@ def oauth2_test(auth_url: str, redirect_uri: str, log: Logger) -> dict:
         try:
             resp = requests.get(test_url, timeout=REQUEST_TIMEOUT, verify=TLS_VERIFY,
                                 allow_redirects=False,
-                                headers={"User-Agent": random_ua()})
+                                headers=merge_auth(), cookies=auth_cookies() or None)
             status = resp.status_code
             location = resp.headers.get("Location", "")
             accepted = status in (301, 302, 303, 307, 308) and variant in location

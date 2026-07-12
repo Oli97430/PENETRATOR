@@ -15,6 +15,11 @@ from gui.engine.forensic import *      # noqa: F401,F403
 from gui.engine.osint import *         # noqa: F401,F403
 from gui.engine.network import *       # noqa: F401,F403
 from gui.engine.async_scan import *    # noqa: F401,F403
+from gui.engine.web_attacks import *   # noqa: F401,F403
+from gui.engine.net_proto import *     # noqa: F401,F403
+from gui.engine.cloud import *         # noqa: F401,F403
+from gui.engine.crypto import *        # noqa: F401,F403
+from gui.engine.recon_advanced import *  # noqa: F401,F403
 from gui.engine.advanced import *      # noqa: F401,F403
 from gui.engine.automation import *    # noqa: F401,F403
 from gui.engine.integrations import *  # noqa: F401,F403

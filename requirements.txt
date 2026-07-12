@@ -1,3 +1,8 @@
+# Human-edited dependency source (loose ">=" floors).
+# For reproducible / supply-chain-hardened installs use the hash-pinned lockfile
+# requirements.lock (generated from this file via scripts/lock-deps.sh|.ps1).
+# CI, the Dockerfile builder and the release workflow install from the lock when present.
+
 # --- Core UI (CLI + modern GUI) ---
 rich>=15.0.0
 colorama>=0.4.6

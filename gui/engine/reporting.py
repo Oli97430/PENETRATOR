@@ -333,3 +333,100 @@ def sarif_export(findings: list[dict], output_path: str, log: Logger) -> str:
     path.write_text(_json.dumps(sarif, indent=2, ensure_ascii=False), encoding="utf-8")
     log(f"[+] Exported {len(findings)} finding(s) to SARIF", "ok")
     return str(path)
+
+
+# ---------------------------------------------------------------------------
+# Streaming SARIF Builder — incremental export during live scans
+# ---------------------------------------------------------------------------
+class SarifStream:
+    """Accumulates findings during a scan and flushes incremental SARIF to disk.
+
+    Usage::
+
+        stream = SarifStream("report.sarif")
+        stream.add({"tool": "cors", "severity": "medium", "target": url, "detail": "..."})
+        stream.add(...)
+        stream.close()          # final flush
+        # Intermediate flushes happen every *flush_every* findings (default 5)
+    """
+
+    _LEVEL_MAP = {"critical": "error", "high": "error", "medium": "warning",
+                  "low": "note", "info": "note"}
+
+    def __init__(self, output_path: str, *, flush_every: int = 5):
+        import json as _json
+        self._json = _json
+        self._path = Path(output_path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._flush_every = flush_every
+        self._rules_seen: dict[str, int] = {}
+        self._sarif: dict = {
+            "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/"
+                       "master/Schemata/sarif-schema-2.1.0.json",
+            "version": "2.1.0",
+            "runs": [{
+                "tool": {
+                    "driver": {
+                        "name": "PENETRATOR",
+                        "version": "1.9.0",
+                        "informationUri": "https://github.com/Oli97430/PENETRATOR",
+                        "rules": [],
+                    }
+                },
+                "results": [],
+            }],
+        }
+        self._run = self._sarif["runs"][0]
+        self._count = 0
+
+    def add(self, finding: dict) -> int:
+        """Append a finding and auto-flush when the batch threshold is reached."""
+        tool = finding.get("tool", "unknown")
+        severity = finding.get("severity", "note")
+        target = finding.get("target", "")
+        detail = finding.get("detail", finding.get("data", ""))
+
+        if tool not in self._rules_seen:
+            rule_idx = len(self._rules_seen)
+            self._rules_seen[tool] = rule_idx
+            self._run["tool"]["driver"]["rules"].append({
+                "id": tool.replace(" ", "_"),
+                "shortDescription": {"text": tool},
+            })
+        else:
+            rule_idx = self._rules_seen[tool]
+
+        result_obj: dict = {
+            "ruleId": tool.replace(" ", "_"),
+            "ruleIndex": rule_idx,
+            "level": self._LEVEL_MAP.get(severity.lower(), "note"),
+            "message": {"text": str(detail)[:2000] if detail else tool},
+        }
+        if target:
+            result_obj["locations"] = [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": target},
+                }
+            }]
+        self._run["results"].append(result_obj)
+        self._count += 1
+
+        if self._count % self._flush_every == 0:
+            self.flush()
+        return self._count
+
+    def flush(self) -> str:
+        """Write current state to disk (idempotent — safe to call often)."""
+        self._path.write_text(
+            self._json.dumps(self._sarif, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return str(self._path)
+
+    def close(self) -> str:
+        """Final flush. Returns the output path."""
+        return self.flush()
+
+    @property
+    def count(self) -> int:
+        return self._count

@@ -16,6 +16,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # full history so diff-cover can diff against origin/main
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v6
@@ -24,34 +26,62 @@ jobs:
           cache: pip
 
       - name: Install dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest pytest-cov ruff pip-audit
+          # Prefer the hash-pinned lockfile for reproducible, supply-chain-hardened installs.
+          # requirements.lock is generated from requirements.txt via scripts/lock-deps.sh.
+          # The lock is resolved for the compile Python (3.12); a single hash-pinned set can
+          # be incompatible with older interpreters, so we only --require-hashes on 3.12 and
+          # fall back to the loose requirements.txt on the other matrix legs.
+          PYV=$(python -c "import sys;print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+          if [ -f requirements.lock ] && grep -q -- '--hash=' requirements.lock && [ "$PYV" = "3.12" ]; then
+            pip install --require-hashes -r requirements.lock
+          elif [ -f requirements.lock ] && ! grep -q -- '--hash=' requirements.lock && [ "$PYV" = "3.12" ]; then
+            pip install -r requirements.lock
+          else
+            pip install -r requirements.txt
+          fi
+          pip install pytest pytest-cov ruff pip-audit diff-cover
 
       - name: Compile-check
         run: |
           python -m compileall -q core gui modules penetrator.py penetrator_cli.py tests
 
-      - name: Lint (ruff, advisory)
+      - name: Lint (ruff, blocking)
         shell: pwsh
         run: |
+          # Blocking: noisy/intentional rules are suppressed via pyproject [tool.ruff],
+          # so `ruff check .` is near-clean and any NEW violation fails the build.
           $output = ruff check . --output-format=concise 2>&1 | Out-String
-          Write-Output "## Ruff lint (advisory)" >> $env:GITHUB_STEP_SUMMARY
+          $code = $LASTEXITCODE
+          Write-Output "## Ruff lint" >> $env:GITHUB_STEP_SUMMARY
           Write-Output "``````" >> $env:GITHUB_STEP_SUMMARY
           Write-Output $output >> $env:GITHUB_STEP_SUMMARY
           Write-Output "``````" >> $env:GITHUB_STEP_SUMMARY
           Write-Output $output
-          exit 0
+          exit $code
 
-      - name: Type check (mypy, advisory)
+      - name: Type check (mypy, advisory full surface)
+        continue-on-error: true
         run: |
           pip install mypy types-requests
-          mypy gui/engine.py penetrator_api.py --ignore-missing-imports --no-error-summary || true
+          mypy gui/engine/ penetrator_api.py --ignore-missing-imports --no-error-summary
+
+      - name: Type check (mypy, blocking — clean core module)
+        run: |
+          # Strict, blocking gate scoped to the fully-typed engine base module.
+          # gui/engine/_core.py is self-contained (no star imports) and type-clean.
+          # As other engine modules are cleaned up, add them to this list.
+          mypy gui/engine/_core.py --ignore-missing-imports --follow-imports=skip
 
       - name: Engine functional tests + coverage
         run: |
-          python -m pytest tests/ -v --cov --cov-report=xml --cov-report=term
+          # Global gate held at 60. Measured aggregate is ~60.6% (branch-inclusive) and
+          # network-variable, i.e. there is no safe headroom to ratchet the global % higher
+          # without risking a false failure. The per-diff 85% gate below is the real guard
+          # for new code. Local reproduce: python -m pytest tests/ --cov --cov-report=term
+          python -m pytest tests/ -v --cov --cov-report=xml --cov-report=term --cov-fail-under=60
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.12'
@@ -60,6 +90,25 @@ jobs:
           file: ./coverage.xml
           flags: unittests
           fail_ci_if_error: false
+
+      - name: Diff coverage (new/changed lines)
+        if: matrix.python-version == '3.12'
+        shell: bash
+        run: |
+          # Enforce >=85% coverage on lines changed vs origin/main.
+          # Blocking on pull_request events; advisory on pushes to main.
+          # Local reproduce: diff-cover coverage.xml --compare-branch=origin/main --fail-under=85
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          rc=0
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            diff-cover coverage.xml --compare-branch=origin/main --fail-under=85 \
+              --format "markdown:diff-cover.md" || rc=$?
+          else
+            diff-cover coverage.xml --compare-branch=origin/main \
+              --format "markdown:diff-cover.md" || true
+          fi
+          if [ -f diff-cover.md ]; then cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit $rc
 
       - name: Verify locales (no missing keys)
         run: python tests/check_locales.py

@@ -350,8 +350,10 @@ class TestVhostDiscover:
 #  JS Endpoint Extractor
 # ===================================================================
 class TestJsEndpointExtract:
-    @patch("requests.get")
-    def test_extracts_api_endpoints(self, mock_get):
+    # js_endpoint_extract now fetches via the shared pooled session
+    # (gui.engine._core.get_session), so we patch that rather than requests.get.
+    @patch("gui.engine.discovery.get_session")
+    def test_extracts_api_endpoints(self, mock_get_session):
         html = """
         <html>
         <script src="/static/app.js"></script>
@@ -370,7 +372,9 @@ class TestJsEndpointExtract:
                 )
             return _mock_response(text=html)
 
-        mock_get.side_effect = side_effect
+        sess = MagicMock()
+        sess.get.side_effect = side_effect
+        mock_get_session.return_value = sess
 
         result = E.js_endpoint_extract("http://test.com", _log)
 
@@ -378,21 +382,25 @@ class TestJsEndpointExtract:
         all_eps = " ".join(result["endpoints"])
         assert "/api/" in all_eps
 
-    @patch("requests.get")
-    def test_handles_no_scripts(self, mock_get):
-        mock_get.return_value = _mock_response(text="<html><body>No JS</body></html>")
+    @patch("gui.engine.discovery.get_session")
+    def test_handles_no_scripts(self, mock_get_session):
+        sess = MagicMock()
+        sess.get.return_value = _mock_response(text="<html><body>No JS</body></html>")
+        mock_get_session.return_value = sess
 
         result = E.js_endpoint_extract("http://test.com", _log)
 
         assert result["scripts"] == []
         assert result["endpoints"] == []
 
-    @patch("requests.get")
-    def test_extracts_full_urls(self, mock_get):
+    @patch("gui.engine.discovery.get_session")
+    def test_extracts_full_urls(self, mock_get_session):
         html = """<script>
         var base = "https://api.example.com/v1/data";
         </script>"""
-        mock_get.return_value = _mock_response(text=html)
+        sess = MagicMock()
+        sess.get.return_value = _mock_response(text=html)
+        mock_get_session.return_value = sess
 
         result = E.js_endpoint_extract("http://test.com", _log)
 
@@ -494,8 +502,9 @@ class TestTechFingerprint:
 
         assert "PHP" in result["technologies"]
 
+    @patch("gui.engine.discovery.cache_get", return_value=None)
     @patch("requests.get")
-    def test_no_tech_detected(self, mock_get):
+    def test_no_tech_detected(self, mock_get, _cg):
         resp = _mock_response(text="<html></html>", headers={})
         jar = MagicMock()
         jar.__iter__ = MagicMock(return_value=iter([]))
@@ -1072,8 +1081,9 @@ class TestAttackChainNormalization:
 #  CORS test — session_set called even on early stop
 # ===================================================================
 class TestCorsSessionSet:
+    @patch("gui.engine.web_attacks.cache_get", return_value=None)
     @patch("requests.get")
-    def test_session_set_called_on_normal_run(self, mock_get):
+    def test_session_set_called_on_normal_run(self, mock_get, _cg):
         """cors_test should always set session key, even with 0 findings."""
         mock_get.return_value = _mock_response(
             headers={"Access-Control-Allow-Origin": "*"},
@@ -1084,9 +1094,10 @@ class TestCorsSessionSet:
 
         assert "last_cors_result" in E._session
 
+    @patch("gui.engine.web_attacks.cache_get", return_value=None)
     @patch("gui.engine._should_stop", side_effect=[True])
     @patch("requests.get")
-    def test_session_set_called_when_stopped_early(self, mock_get, mock_stop):
+    def test_session_set_called_when_stopped_early(self, mock_get, mock_stop, _cg):
         """Even if _should_stop() fires immediately, session_set must run."""
         E._session.pop("last_cors_result", None)
 

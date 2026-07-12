@@ -111,7 +111,7 @@ class TestAuth:
 # ---------------------------------------------------------------------------
 
 class TestScanPorts:
-    @patch("penetrator_api.E.scan_ports")
+    @patch("penetrator_api.E.scan_ports_async")
     def test_ports_range_happy(self, mock_scan):
         mock_scan.return_value = [80, 443]
         r = client.post(
@@ -125,9 +125,9 @@ class TestScanPorts:
         assert "log" in data
         assert data["result"] == [80, 443]
 
-    @patch("penetrator_api.E.scan_ports")
+    @patch("penetrator_api.E.scan_port_list_async")
     def test_ports_csv_happy(self, mock_scan):
-        # For CSV, scan_ports is called per port; if it returns truthy, port is appended
+        # CSV path now probes the explicit list concurrently in one call.
         mock_scan.return_value = [80]
         r = client.post(
             "/scan/ports",
@@ -138,7 +138,7 @@ class TestScanPorts:
         data = r.json()
         assert "result" in data
 
-    @patch("penetrator_api.E.scan_ports")
+    @patch("penetrator_api.E.scan_ports_async")
     def test_ports_engine_raises(self, mock_scan):
         mock_scan.side_effect = RuntimeError("connection refused")
         r = client.post(
@@ -345,7 +345,7 @@ class TestScanCors:
 
 
 class TestScanSubdomains:
-    @patch("penetrator_api.E.find_subdomains")
+    @patch("penetrator_api.E.find_subdomains_async")
     def test_happy(self, mock_fn):
         mock_fn.return_value = ["api.example.com", "dev.example.com"]
         r = client.post(
@@ -356,7 +356,7 @@ class TestScanSubdomains:
         assert r.status_code == 200
         assert len(r.json()["result"]) == 2
 
-    @patch("penetrator_api.E.find_subdomains")
+    @patch("penetrator_api.E.find_subdomains_async")
     def test_default_threads(self, mock_fn):
         mock_fn.return_value = []
         r = client.post(
@@ -366,7 +366,7 @@ class TestScanSubdomains:
         )
         assert r.status_code == 200
 
-    @patch("penetrator_api.E.find_subdomains")
+    @patch("penetrator_api.E.find_subdomains_async")
     def test_engine_raises(self, mock_fn):
         mock_fn.side_effect = Exception("DNS timeout")
         r = client.post(
@@ -378,7 +378,7 @@ class TestScanSubdomains:
 
 
 class TestScanBuster:
-    @patch("penetrator_api.E.buster")
+    @patch("penetrator_api.E.buster_async")
     def test_happy(self, mock_fn):
         mock_fn.return_value = ["/admin", "/login", "/.git"]
         r = client.post(
@@ -389,7 +389,7 @@ class TestScanBuster:
         assert r.status_code == 200
         assert "/admin" in r.json()["result"]
 
-    @patch("penetrator_api.E.buster")
+    @patch("penetrator_api.E.buster_async")
     def test_engine_raises(self, mock_fn):
         mock_fn.side_effect = Exception("too many 403s")
         r = client.post(

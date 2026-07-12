@@ -1,7 +1,8 @@
 from gui.engine._core import *
 from gui.engine.recon import get_service, find_subdomains
-from gui.engine.web import buster, sqli_detect, xss_reflected
-from gui.engine.advanced import cors_test, open_redirect_test
+from gui.engine.web import buster, sqli_detect, xss_reflected, check_security_headers
+from gui.engine.advanced import cors_test, open_redirect_test, waf_detect, WAF_SIGNATURES
+from gui.engine.discovery import TECH_SIGNATURES
 
 # ---------------------------------------------------------------------------
 # Async helper — safe coroutine execution (handles nested event loops)
@@ -83,6 +84,67 @@ def scan_ports_async(target: str, start: int, end: int, concurrency: int,
     return sorted_ports
 
 
+def scan_port_list_async(target: str, ports, concurrency: int,
+                         timeout: float, log: Logger) -> list[int]:
+    """Async TCP scan of an EXPLICIT set of ports (e.g. ``80,443,8080``).
+
+    Same concurrency model as scan_ports_async but for a sparse list, so the
+    API's comma-separated path no longer probes one port at a time.
+    """
+    import asyncio
+    import socket as _socket
+
+    port_list = sorted({int(p) for p in ports})
+    if not port_list:
+        return []
+    try:
+        ip = _socket.gethostbyname(target)
+    except _socket.gaierror as exc:
+        log(f"[-] Cannot resolve {target}: {exc}", "err")
+        return []
+
+    log(f"[*] Async scan {target} ({ip})  {len(port_list)} port(s)  "
+        f"concurrency={concurrency}", "cyan")
+
+    open_ports: list[int] = []
+    sem = None
+
+    async def probe(port: int) -> None:
+        """Attempt a TCP connection to a single port."""
+        async with sem:
+            if _should_stop():
+                return
+            try:
+                fut = asyncio.open_connection(ip, port)
+                reader, writer = await asyncio.wait_for(fut, timeout=timeout)
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                open_ports.append(port)
+                log(f"[+] {port:>5}/tcp   {get_service(port)}", "ok")
+            except (asyncio.TimeoutError, OSError, ConnectionError):
+                pass
+            except Exception as exc:
+                log(f"  [-] {port}/tcp: {exc}", "muted")
+
+    async def runner() -> None:
+        nonlocal sem
+        sem = asyncio.Semaphore(concurrency)
+        await asyncio.gather(*(probe(p) for p in port_list),
+                             return_exceptions=True)
+
+    t0 = time.time()
+    _run_async(runner)
+    log(f"[*] Found {len(open_ports)} open port(s) in {time.time() - t0:.2f}s "
+        "(async)", "cyan")
+    sorted_ports = sorted(open_ports)
+    session_set("last_target", target)
+    session_set("last_open_ports", sorted_ports)
+    return sorted_ports
+
+
 # ---------------------------------------------------------------------------
 # Async directory buster
 # ---------------------------------------------------------------------------
@@ -111,7 +173,8 @@ def buster_async(url: str, paths: list[str], concurrency: int,
         timeout = aiohttp.ClientTimeout(total=8)
         async with aiohttp.ClientSession(
             timeout=timeout,
-            headers={"User-Agent": random_ua()},
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
         ) as session:
             async def probe(path: str) -> None:
                 """Probe a single path via HEAD/GET."""
@@ -226,7 +289,8 @@ def sqli_detect_async(url: str, concurrency: int,
         timeout = aiohttp.ClientTimeout(total=10)
         async with aiohttp.ClientSession(
             timeout=timeout,
-            headers={"User-Agent": random_ua()},
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
         ) as session:
             async def probe(param: str, payload: str) -> None:
                 """Test one parameter with one payload."""
@@ -295,7 +359,8 @@ def xss_reflected_async(url: str, concurrency: int,
         timeout = aiohttp.ClientTimeout(total=8)
         async with aiohttp.ClientSession(
             timeout=timeout,
-            headers={"User-Agent": random_ua()},
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
         ) as session:
             async def probe(param: str, payload: str) -> None:
                 """Test one parameter with one payload for reflection."""
@@ -365,7 +430,8 @@ def cors_test_async(url: str, concurrency: int,
         timeout = aiohttp.ClientTimeout(total=8)
         async with aiohttp.ClientSession(
             timeout=timeout,
-            headers={"User-Agent": random_ua()},
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
         ) as session:
             async def probe(origin: str) -> None:
                 """Test one origin header for CORS misconfiguration."""
@@ -383,22 +449,11 @@ def cors_test_async(url: str, concurrency: int,
                     except Exception as exc:
                         log(f"  [-] {origin}: {exc}", "muted")
                         return
-                    risky = False
-                    notes: list[str] = []
-                    if acao == origin:
-                        risky = True
-                        notes.append("reflected origin")
-                    if acao == "*":
-                        notes.append("wildcard")
-                    if acac and acac.lower() == "true" and acao and acao != "*":
-                        notes.append("creds=true with non-wildcard ACAO")
-                        risky = True
-                    tag = "err" if risky else "info"
+                    info = _analyze_cors(parsed.hostname, origin, acao, acac)
+                    tag = "err" if info["risky"] else "info"
                     log(f"  Origin={origin}  ACAO={acao}  ACAC={acac}  "
-                        f"{' / '.join(notes)}", tag)
-                    findings.append({"origin": origin, "acao": acao,
-                                     "acac": acac, "risky": risky,
-                                     "notes": notes})
+                        f"{' / '.join(info['notes'])}", tag)
+                    findings.append(info)
 
             await asyncio.gather(*(probe(o) for o in origins),
                                  return_exceptions=True)
@@ -452,7 +507,8 @@ def open_redirect_test_async(url: str, concurrency: int,
         timeout = aiohttp.ClientTimeout(total=8)
         async with aiohttp.ClientSession(
             timeout=timeout,
-            headers={"User-Agent": random_ua()},
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
         ) as session:
             async def probe(param: str, payload: str) -> None:
                 """Test one param+payload combo for open redirect."""
@@ -487,4 +543,202 @@ def open_redirect_test_async(url: str, concurrency: int,
         log("[+] No open-redirect indicator found", "ok")
     session_set("last_open_redirect", findings)
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Async security headers check
+# ---------------------------------------------------------------------------
+def check_security_headers_async(url: str, log: Logger) -> dict:
+    """Async version of check_security_headers using aiohttp."""
+    import asyncio
+    try:
+        import aiohttp
+    except ImportError:
+        log("[!] aiohttp not installed — falling back to sync check_security_headers", "warn")
+        return check_security_headers(url, log)
+
+    if not url.startswith(("http://", "https://")):
+        url = "http://" + url
+
+    cache_key = f"headers:{url}"
+    cached = cache_get(cache_key)
+    if cached is not None:
+        log("[*] Returning cached security-headers result", "cyan")
+        return cached
+
+    result: dict = {}
+
+    async def runner():
+        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+        async with aiohttp.ClientSession(
+            timeout=timeout,
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
+        ) as session:
+            try:
+                async with session.get(url, allow_redirects=True,
+                                       ssl=TLS_VERIFY) as resp:
+                    for header, purpose in SECURITY_HEADERS.items():
+                        value = resp.headers.get(header)
+                        result[header] = value
+                        if value:
+                            log(f"[+] {header}: {value}", "ok")
+                        else:
+                            log(f"[-] missing: {header}  ({purpose})", "warn")
+            except aiohttp.ClientError as exc:
+                log(f"[-] {exc}", "err")
+
+    t0 = time.time()
+    _run_async(runner)
+    log(f"[*] Headers check done in {time.time() - t0:.2f}s (async)", "cyan")
+    session_set("last_security_headers", result)
+    if result:
+        cache_set(cache_key, result)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Async tech fingerprinting
+# ---------------------------------------------------------------------------
+def tech_fingerprint_async(url: str, log: Logger) -> dict:
+    """Async version of tech_fingerprint using aiohttp."""
+    import asyncio
+    try:
+        import aiohttp
+    except ImportError:
+        log("[!] aiohttp not installed — falling back to sync tech_fingerprint", "warn")
+        from gui.engine.discovery import tech_fingerprint
+        return tech_fingerprint(url, log)
+
+    if not url.startswith(("http://", "https://")):
+        url = "http://" + url
+
+    cache_key = f"techfp:{url}"
+    cached = cache_get(cache_key)
+    if cached is not None:
+        log("[*] Returning cached tech-fingerprint result", "cyan")
+        return cached
+
+    log(f"[*] Async technology fingerprinting: {url}", "cyan")
+    result: dict = {"url": url, "technologies": [], "details": {}}
+    found: set[str] = set()
+
+    async def runner():
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(
+            timeout=timeout,
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
+        ) as session:
+            try:
+                async with session.get(url, allow_redirects=True,
+                                       ssl=TLS_VERIFY) as resp:
+                    body = (await resp.text())[:200000]
+                    headers = resp.headers
+                    cookies = resp.cookies
+
+                    for header_name, techs in TECH_SIGNATURES["headers"].items():
+                        header_val = headers.get(header_name, "")
+                        if header_val:
+                            for tech, pattern in techs.items():
+                                if re.search(pattern, header_val, re.IGNORECASE):
+                                    found.add(tech)
+                                    result["details"][tech] = f"Header {header_name}: {header_val[:60]}"
+
+                    for tech, pattern in TECH_SIGNATURES["html"].items():
+                        if re.search(pattern, body, re.IGNORECASE):
+                            found.add(tech)
+                            if tech not in result["details"]:
+                                result["details"][tech] = "HTML pattern match"
+
+                    cookie_names = {c.lower() for c in cookies}
+                    for tech, cookie in TECH_SIGNATURES["cookies"].items():
+                        if cookie.lower() in cookie_names:
+                            found.add(tech)
+                            if tech not in result["details"]:
+                                result["details"][tech] = f"Cookie: {cookie}"
+            except aiohttp.ClientError as exc:
+                log(f"[-] {exc}", "err")
+
+    t0 = time.time()
+    _run_async(runner)
+
+    result["technologies"] = sorted(found)
+    for tech in sorted(found):
+        log(f"  [+] {tech} — {result['details'].get(tech, '')}", "ok")
+    if not found:
+        log("[-] No technologies fingerprinted", "muted")
+    else:
+        log(f"[*] {len(found)} technology(ies) in {time.time() - t0:.2f}s (async)", "cyan")
+    session_set("last_tech_fp", result)
+    cache_set(cache_key, result)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Async WAF detection
+# ---------------------------------------------------------------------------
+def waf_detect_async(url: str, log: Logger) -> list[str]:
+    """Async version of waf_detect using aiohttp."""
+    import asyncio
+    try:
+        import aiohttp
+    except ImportError:
+        log("[!] aiohttp not installed — falling back to sync waf_detect", "warn")
+        return waf_detect(url, log)
+
+    if not url.startswith(("http://", "https://")):
+        url = "http://" + url
+
+    detected: set[str] = set()
+    baseline_status = [0]
+    noisy_status = [0]
+
+    async def runner():
+        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+        async with aiohttp.ClientSession(
+            timeout=timeout,
+            headers=merge_auth(),
+            cookies=auth_cookies() or None,
+        ) as session:
+            try:
+                async with session.get(url, allow_redirects=True,
+                                       ssl=TLS_VERIFY) as resp:
+                    baseline_status[0] = resp.status
+                    cookies_str = "\n".join(name + "=" for name in resp.cookies)
+                    _check_waf_resp(resp.headers, cookies_str, resp.status,
+                                    (await resp.text())[:50000], detected)
+
+                noisy_url = url + "?id=1' OR 1=1--&xss=<script>alert(1)</script>"
+                async with session.get(noisy_url, allow_redirects=True,
+                                       ssl=TLS_VERIFY) as resp:
+                    noisy_status[0] = resp.status
+                    cookies_str = "\n".join(name + "=" for name in resp.cookies)
+                    _check_waf_resp(resp.headers, cookies_str, resp.status,
+                                    (await resp.text())[:50000], detected)
+            except aiohttp.ClientError as exc:
+                log(f"[-] {exc}", "err")
+
+    t0 = time.time()
+    _run_async(runner)
+
+    if noisy_status[0] in (403, 406, 429, 501) and baseline_status[0] == 200:
+        detected.add(f"Generic WAF (blocked noisy request: HTTP {noisy_status[0]})")
+
+    if detected:
+        for name in sorted(detected):
+            log(f"[+] WAF detected: {name}", "ok")
+    else:
+        log("[!] No WAF signature matched", "warn")
+    log(f"[*] WAF detection done in {time.time() - t0:.2f}s (async)", "cyan")
+    return sorted(detected)
+
+
+def _check_waf_resp(headers, cookies_str: str, status: int,
+                    body: str, detected: set[str]):
+    """Check response headers/body against WAF signatures via the shared
+    matcher in _core, accumulating hits into ``detected``."""
+    headers_str = "\n".join(f"{k.lower()}: {v}" for k, v in headers.items())
+    server = headers.get("Server", "").lower()
+    detected |= _match_waf(headers_str, cookies_str, server, body)
 

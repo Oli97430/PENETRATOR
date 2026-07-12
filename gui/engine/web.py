@@ -12,7 +12,8 @@ def buster(url: str, paths: list[str], threads: int, log: Logger) -> list[tuple[
     url = url.rstrip("/") + "/"
 
     sess = requests.Session()
-    sess.headers.update({"User-Agent": random_ua()})
+    sess.headers.update(merge_auth())
+    sess.cookies.update(auth_cookies())
     found: list[tuple[int, str]] = []
 
     def check(p: str) -> tuple[int, str] | None:
@@ -51,9 +52,15 @@ def check_security_headers(url: str, log: Logger) -> dict:
     import requests
     if not url.startswith(("http://", "https://")):
         url = "http://" + url
+    cache_key = f"headers:{url}"
+    cached = cache_get(cache_key)
+    if cached is not None:
+        log("[*] Returning cached security-headers result", "cyan")
+        return cached
     try:
         resp = _retry(requests.get, url, timeout=REQUEST_TIMEOUT,
-                      allow_redirects=True, headers={"User-Agent": random_ua()})
+                      allow_redirects=True, headers=merge_auth(),
+                      cookies=auth_cookies() or None)
     except requests.RequestException as exc:
         log(f"[-] {exc}", "err")
         return {}
@@ -66,6 +73,7 @@ def check_security_headers(url: str, log: Logger) -> dict:
         else:
             log(f"[-] missing: {header}  ({purpose})", "warn")
     session_set("last_security_headers", result)
+    cache_set(cache_key, result)
     return result
 
 
@@ -80,7 +88,7 @@ def fetch_discovery_files(url: str, log: Logger) -> dict:
         target = f"{url}/{path}"
         try:
             resp = requests.get(target, timeout=REQUEST_TIMEOUT,
-                                headers={"User-Agent": random_ua()})
+                                headers=merge_auth(), cookies=auth_cookies() or None)
         except requests.RequestException:
             continue
         out[path] = (resp.status_code, resp.text)
@@ -99,7 +107,7 @@ def detect_tech(url: str, log: Logger) -> dict:
         url = "http://" + url
     try:
         resp = requests.get(url, timeout=REQUEST_TIMEOUT, allow_redirects=True,
-                            headers={"User-Agent": random_ua()})
+                            headers=merge_auth(), cookies=auth_cookies() or None)
     except requests.RequestException as exc:
         log(f"[-] {exc}", "err")
         return {}
@@ -149,7 +157,8 @@ def sqli_detect(url: str, log: Logger) -> list[tuple[str, str, str]]:
         log("[-] URL has no query parameters to test.", "err")
         return []
     sess = requests.Session()
-    sess.headers.update({"User-Agent": random_ua()})
+    sess.headers.update(merge_auth())
+    sess.cookies.update(auth_cookies())
     findings: list[tuple[str, str, str]] = []
     for param in params:
         if _should_stop():
@@ -202,7 +211,8 @@ def xss_reflected(url: str, log: Logger) -> list[tuple[str, str]]:
         log("[-] URL has no query parameters to test.", "err")
         return []
     sess = requests.Session()
-    sess.headers.update({"User-Agent": random_ua()})
+    sess.headers.update(merge_auth())
+    sess.cookies.update(auth_cookies())
     findings: list[tuple[str, str]] = []
     marker = "penetx1337"
     for param in params:
