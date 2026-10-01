@@ -57,8 +57,9 @@ __all__ = [
     # authenticated-scan context
     "set_auth_context", "clear_auth_context", "auth_headers", "auth_cookies",
     "auth_status", "merge_auth",
-    # shared pooled HTTP session
+    # shared pooled HTTP session + SSRF guard
     "get_session", "reset_session",
+    "SSRF_BLOCKED_NETS", "_host_is_internal", "_ip_blocked",
     # shared WAF/CORS analysis helpers (used by sync + async scanners)
     "WAF_SIGNATURES", "_analyze_cors", "_match_waf",
 ]
@@ -480,12 +481,91 @@ def merge_auth(headers: dict | None = None) -> dict:
 _http_session = None
 _http_session_lock = _threading.Lock()
 
+# SSRF guard for outbound scan HTTP: validates the host of EVERY request the
+# pooled session sends — including each redirect hop, because requests re-enters
+# the adapter per hop. This closes the "target 302-redirects to 169.254.169.254
+# / 127.0.0.1" bypass that a one-time pre-check misses, and re-resolves on each
+# hop so a name can't flip to an internal IP mid-chain. Toggle with
+# PENETRATOR_SSRF_PROTECTION=0.
+_SSRF_PROTECT: bool = _os.environ.get("PENETRATOR_SSRF_PROTECTION", "1") \
+    not in ("0", "false", "no")
+
+
+def _build_ssrf_blocked_nets():
+    import ipaddress
+    return [
+        ipaddress.ip_network(n) for n in (
+            "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+            "169.254.0.0/16", "0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24",
+            "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
+            "203.0.113.0/24", "240.0.0.0/4", "255.255.255.255/32",
+            "::1/128", "::/128", "fc00::/7", "fe80::/10", "::ffff:0:0/96",
+            "64:ff9b::/96", "2001:db8::/32",
+        )
+    ]
+
+
+SSRF_BLOCKED_NETS = _build_ssrf_blocked_nets()
+
+
+def _ip_blocked(ip) -> bool:
+    """True if an ipaddress object is internal/reserved/non-global."""
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if any(ip in net for net in SSRF_BLOCKED_NETS):
+        return True
+    return (not ip.is_global) or ip.is_loopback or ip.is_private \
+        or ip.is_link_local or ip.is_reserved or ip.is_multicast \
+        or ip.is_unspecified
+
+
+def _host_is_internal(host: str) -> bool:
+    """Resolve *host* and return True if it is (or maps to) an internal IP.
+
+    Fails CLOSED: an unresolvable host is treated as internal/blocked.
+    """
+    import ipaddress
+    if not host:
+        return True
+    try:
+        return _ip_blocked(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    try:
+        resolved = socket.getaddrinfo(host, None, socket.AF_UNSPEC)
+        ips = {ipaddress.ip_address(r[4][0]) for r in resolved}
+    except (socket.gaierror, OSError, ValueError):
+        return True
+    if not ips:
+        return True
+    return any(_ip_blocked(ip) for ip in ips)
+
+
+def _make_ssrf_adapter(base_cls):
+    """Build an HTTPAdapter subclass that blocks internal targets per-request."""
+    import requests as _req
+
+    class _SSRFGuardAdapter(base_cls):
+        def send(self, request, *args, **kwargs):
+            if _SSRF_PROTECT:
+                host = urllib.parse.urlparse(request.url).hostname
+                if _host_is_internal(host or ""):
+                    raise _req.exceptions.ConnectionError(
+                        f"SSRF blocked: {host} resolves to an internal/"
+                        "reserved address")
+            return super().send(request, *args, **kwargs)
+
+    return _SSRFGuardAdapter
+
 
 def get_session():
-    """Return a process-wide connection-pooled ``requests.Session`` with retry."""
+    """Return a process-wide connection-pooled ``requests.Session`` with retry
+    and per-request (per-redirect-hop) SSRF validation."""
     global _http_session
     import requests as _req
     from requests.adapters import HTTPAdapter
+    guard_cls = _make_ssrf_adapter(HTTPAdapter)
     with _http_session_lock:
         if _http_session is None:
             sess = _req.Session()
@@ -499,10 +579,10 @@ def get_session():
                         ["GET", "HEAD", "OPTIONS", "POST"]),
                     raise_on_status=False,
                 )
-                adapter = HTTPAdapter(max_retries=retry,
-                                      pool_connections=32, pool_maxsize=64)
+                adapter = guard_cls(max_retries=retry,
+                                    pool_connections=32, pool_maxsize=64)
             except Exception:
-                adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64)
+                adapter = guard_cls(pool_connections=32, pool_maxsize=64)
             sess.mount("http://", adapter)
             sess.mount("https://", adapter)
             _http_session = sess

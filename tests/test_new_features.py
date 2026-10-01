@@ -315,6 +315,41 @@ class TestSsrfClassifier:
 # ===================================================================
 #  Async scanner runner bodies (real coroutines via fake aiohttp)
 # ===================================================================
+class TestSsrfGuardedSession:
+    def teardown_method(self):
+        core.reset_session()
+
+    @pytest.mark.parametrize("host,expected", [
+        ("127.0.0.1", True), ("169.254.169.254", True), ("10.1.2.3", True),
+        ("::1", True), ("", True), ("8.8.8.8", False),
+    ])
+    def test_host_is_internal(self, host, expected):
+        assert core._host_is_internal(host) is expected
+
+    def test_session_adapter_blocks_internal(self, monkeypatch):
+        import requests
+        monkeypatch.setattr(core, "_SSRF_PROTECT", True)
+        core.reset_session()
+        sess = core.get_session()
+        with pytest.raises(requests.exceptions.ConnectionError) as exc:
+            sess.get("http://127.0.0.1/", timeout=2)
+        assert "SSRF" in str(exc.value)
+
+    def test_session_adapter_can_be_disabled(self, monkeypatch):
+        # With protection off, the guard does not pre-block (connection may then
+        # fail for other reasons, but NOT with an SSRF message).
+        import requests
+        monkeypatch.setattr(core, "_SSRF_PROTECT", False)
+        core.reset_session()
+        sess = core.get_session()
+        try:
+            sess.get("http://127.0.0.1:1/", timeout=1)
+        except requests.exceptions.ConnectionError as e:
+            assert "SSRF" not in str(e)
+        except Exception:
+            pass
+
+
 class TestAsyncRunners:
     def setup_method(self):
         core.cache_clear()
